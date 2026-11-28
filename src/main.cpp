@@ -14,6 +14,7 @@
 namespace {
 
 constexpr int kCircleSegments = 50;
+constexpr size_t kMaxQueuedBars = 256;
 constexpr float kPi = 3.14159265358979323846f;
 
 struct CVector {
@@ -25,6 +26,14 @@ struct CVector {
 struct D3DTLVertex {
     float x, y, z, rhw;
     D3DCOLOR color;
+};
+
+struct QueuedTag {
+    float x;
+    float y;
+    float health;
+    float armour;
+    uint8_t alpha;
 };
 
 constexpr DWORD kFVF_TLVertex = D3DFVF_XYZRHW | D3DFVF_DIFFUSE;
@@ -51,28 +60,35 @@ enum SampVersion : int {
     SAMP_VERSION_037R5_1 = 2
 };
 
+// SA-MP CPlayerTags::DrawHealthBar
 using DrawHealthBar_t = void(__thiscall*)(void* self, CVector* pos, float health, float armour, float distanceToCamera);
 using EndScene_t        = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9* pDevice);
+using Reset_t           = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9* pDevice, D3DPRESENT_PARAMETERS* pPresentationParameters);
 
-using CalcScreenCoors_t = int(__cdecl*)(const CVector* worldPos, CVector* screenPos);
-using IsPointOnScreen_t = bool(__cdecl*)(const CVector* worldPos, float radius);
+// GTA SA 1.0 US:
+// bool CSprite::CalcScreenCoors(RwV3d const& posn, RwV3d* out, float* w, float* h, bool checkMaxVisible, bool checkMinVisible)
+using CalcScreenCoors_t = bool(__cdecl*)(const CVector* posn, CVector* out, float* w, float* h, bool checkMaxVisible, bool checkMinVisible);
 
 CalcScreenCoors_t g_CalcScreenCoors = reinterpret_cast<CalcScreenCoors_t>(0x71DA20);
-IsPointOnScreen_t g_IsPointOnScreen = reinterpret_cast<IsPointOnScreen_t>(0x71D6C0);
 
 DrawHealthBar_t g_OrigDrawHealthBar = nullptr;
 EndScene_t        g_OrigEndScene      = nullptr;
+Reset_t           g_OrigReset         = nullptr;
 void*             g_DrawHealthBarAddr = nullptr;
 void*             g_EndSceneAddr      = nullptr;
+void*             g_ResetAddr         = nullptr;
 
-IDirect3DDevice9* g_pDevice = nullptr;
-std::atomic<bool> g_running{true};
-std::atomic<bool> g_hooksInstalled{false};
-HANDLE            g_initThread = nullptr;
+IDirect3DStateBlock9* g_pStateBlock = nullptr;
+std::atomic<bool>     g_running{true};
+std::atomic<bool>     g_hooksInstalled{false};
+HANDLE                g_initThread = nullptr;
 
 std::array<float, kCircleSegments + 1> g_unitCos{};
 std::array<float, kCircleSegments + 1> g_unitSin{};
 std::array<D3DTLVertex, kCircleSegments + 2> g_polyVerts{};
+
+std::array<QueuedTag, kMaxQueuedBars> g_tagQueue{};
+size_t g_tagQueueCount = 0;
 
 void InitUnitCircleTable() {
     for (int i = 0; i <= kCircleSegments; ++i) {
@@ -103,8 +119,6 @@ SampVersion DetectSampVersion(HMODULE hSamp) noexcept {
 }
 
 void DrawPolygonD3D9(IDirect3DDevice9* dev, float cx, float cy, float width, float height, D3DCOLOR color) {
-    if (!dev) return;
-
     g_polyVerts[0].x = cx;
     g_polyVerts[0].y = cy;
     g_polyVerts[0].z = 0.0f;
@@ -119,7 +133,6 @@ void DrawPolygonD3D9(IDirect3DDevice9* dev, float cx, float cy, float width, flo
         g_polyVerts[i + 1].color = color;
     }
 
-    dev->SetFVF(kFVF_TLVertex);
     dev->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, kCircleSegments, g_polyVerts.data(), sizeof(D3DTLVertex));
 }
 
@@ -139,101 +152,124 @@ void DrawCircleBar(IDirect3DDevice9* dev, float x, float y, float amount, D3DCOL
 }
 
 void __fastcall Hooked_DrawHealthBar(void* self, void* /*edx*/, CVector* vector, float health, float armour, float distanceToCamera) {
-    if (vector != nullptr && g_pDevice != nullptr && g_IsPointOnScreen(vector, 0.0f)) {
-        const float rawMod = 1.0f - (distanceToCamera / Config::kMaxDistance);
-        const float alphaMod = std::clamp(rawMod, 0.0f, 1.0f);
-        const auto currentAlpha = static_cast<uint8_t>(alphaMod * 255.0f);
+    (void)self;
+    if (vector == nullptr || g_tagQueueCount >= kMaxQueuedBars) {
+        return;
+    }
 
-        if (currentAlpha > 0) {
-            const D3DCOLOR activeHealth = ApplyAlpha(Config::kHealthColor, currentAlpha);
-            const D3DCOLOR activeArmour = ApplyAlpha(Config::kArmourColor, currentAlpha);
-            const D3DCOLOR activeBg     = ApplyAlpha(Config::kBgColor,     currentAlpha);
+    const float rawMod = 1.0f - (distanceToCamera / Config::kMaxDistance);
+    const float alphaMod = std::clamp(rawMod, 0.0f, 1.0f);
+    const auto currentAlpha = static_cast<uint8_t>(alphaMod * 255.0f);
+    if (currentAlpha == 0) {
+        return;
+    }
 
-            CVector worldPos = *vector;
-            worldPos.z += (distanceToCamera * 0.047499999f) + 0.2f;
+    CVector worldPos = *vector;
+    worldPos.z += (distanceToCamera * 0.047499999f) + 0.2f;
 
-            CVector screenPos{};
-            if (g_CalcScreenCoors(&worldPos, &screenPos) && screenPos.z > 0.0f) {
-                float x = screenPos.x;
-                float y = screenPos.y + Config::kBaseY;
+    CVector screenPos{};
+    float w = 0.0f;
+    float h = 0.0f;
+    if (g_CalcScreenCoors(&worldPos, &screenPos, &w, &h, true, true) && screenPos.z > 0.0f) {
+        g_tagQueue[g_tagQueueCount++] = QueuedTag{
+            screenPos.x,
+            screenPos.y + Config::kBaseY,
+            health,
+            armour,
+            currentAlpha
+        };
+    }
+}
 
-                if (armour > 0.0f) {
-                    DrawCircleBar(g_pDevice, x, y, armour, activeArmour, activeBg);
-                    y += Config::kArmourGap;
-                }
+void RenderQueuedTags(IDirect3DDevice9* pDevice) {
+    if (g_tagQueueCount == 0 || pDevice == nullptr) {
+        g_tagQueueCount = 0;
+        return;
+    }
 
-                if (health > 0.0f) {
-                    DrawCircleBar(g_pDevice, x, y, health, activeHealth, activeBg);
-                }
-            }
+    if (g_pStateBlock == nullptr) {
+        pDevice->CreateStateBlock(D3DSBT_ALL, &g_pStateBlock);
+    }
+    if (g_pStateBlock != nullptr) {
+        g_pStateBlock->Capture();
+    }
+
+    pDevice->SetVertexShader(nullptr);
+    pDevice->SetPixelShader(nullptr);
+    pDevice->SetTexture(0, nullptr);
+    pDevice->SetFVF(kFVF_TLVertex);
+    pDevice->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+    pDevice->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    pDevice->SetRenderState(D3DRS_LIGHTING, FALSE);
+    pDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+    pDevice->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+    pDevice->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+    pDevice->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    pDevice->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    pDevice->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+    pDevice->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+    pDevice->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+
+    for (size_t i = 0; i < g_tagQueueCount; ++i) {
+        const QueuedTag& tag = g_tagQueue[i];
+        const D3DCOLOR activeHealth = ApplyAlpha(Config::kHealthColor, tag.alpha);
+        const D3DCOLOR activeArmour = ApplyAlpha(Config::kArmourColor, tag.alpha);
+        const D3DCOLOR activeBg     = ApplyAlpha(Config::kBgColor,     tag.alpha);
+
+        float y = tag.y;
+        if (tag.armour > 0.0f) {
+            DrawCircleBar(pDevice, tag.x, y, tag.armour, activeArmour, activeBg);
+            y += Config::kArmourGap;
+        }
+        if (tag.health > 0.0f) {
+            DrawCircleBar(pDevice, tag.x, y, tag.health, activeHealth, activeBg);
         }
     }
-    (void)self;
+
+    g_tagQueueCount = 0;
+
+    if (g_pStateBlock != nullptr) {
+        g_pStateBlock->Apply();
+    }
 }
 
 HRESULT STDMETHODCALLTYPE Hooked_EndScene(IDirect3DDevice9* pDevice) {
-    if (pDevice != nullptr && g_pDevice != pDevice) {
-        g_pDevice = pDevice;
+    if (pDevice != nullptr) {
+        RenderQueuedTags(pDevice);
     }
     return g_OrigEndScene(pDevice);
 }
 
-bool CaptureD3D9VTableEndScene(void** outEndSceneAddr) {
-    IDirect3D9* pD3D = Direct3DCreate9(D3D_SDK_VERSION);
-    if (!pD3D) return false;
-
-    WNDCLASSEXA wc{};
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = DefWindowProcA;
-    wc.hInstance = GetModuleHandleA(nullptr);
-    wc.lpszClassName = "ChabarDummyD3D9Wnd";
-    RegisterClassExA(&wc);
-
-    HWND hWnd = CreateWindowExA(
-        0, wc.lpszClassName, "", WS_OVERLAPPEDWINDOW,
-        0, 0, 100, 100, nullptr, nullptr, wc.hInstance, nullptr
-    );
-    if (!hWnd) {
-        UnregisterClassA(wc.lpszClassName, wc.hInstance);
-        pD3D->Release();
-        return false;
+HRESULT STDMETHODCALLTYPE Hooked_Reset(IDirect3DDevice9* pDevice, D3DPRESENT_PARAMETERS* pPresentationParameters) {
+    if (g_pStateBlock != nullptr) {
+        g_pStateBlock->Release();
+        g_pStateBlock = nullptr;
     }
-
-    D3DPRESENT_PARAMETERS d3dpp{};
-    d3dpp.Windowed = TRUE;
-    d3dpp.SwapEffect = D3DSWAPEFFECT_DISCARD;
-    d3dpp.hDeviceWindow = hWnd;
-
-    IDirect3DDevice9* pDummyDev = nullptr;
-    HRESULT hr = pD3D->CreateDevice(
-        D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hWnd,
-        D3DCREATE_SOFTWARE_VERTEXPROCESSING, &d3dpp, &pDummyDev
-    );
-
-    bool ok = false;
-    if (SUCCEEDED(hr) && pDummyDev != nullptr) {
-        auto** vtable = *reinterpret_cast<void***>(pDummyDev);
-        *outEndSceneAddr = vtable[42];
-        pDummyDev->Release();
-        ok = true;
-    }
-
-    DestroyWindow(hWnd);
-    UnregisterClassA(wc.lpszClassName, wc.hInstance);
-    pD3D->Release();
-    return ok;
+    g_tagQueueCount = 0;
+    return g_OrigReset(pDevice, pPresentationParameters);
 }
 
 DWORD WINAPI InitThread(LPVOID) {
     InitUnitCircleTable();
 
     HMODULE hSamp = nullptr;
+    IDirect3DDevice9* pGameDevice = nullptr;
+
     while (g_running.load(std::memory_order_relaxed)) {
-        hSamp = GetModuleHandleA("samp.dll");
-        if (hSamp != nullptr) break;
+        if (hSamp == nullptr) {
+            hSamp = GetModuleHandleA("samp.dll");
+        }
+        if (pGameDevice == nullptr) {
+            // GTA SA 1.0 US RwD3D9Device global pointer
+            pGameDevice = *reinterpret_cast<IDirect3DDevice9**>(0xC97C28);
+        }
+        if (hSamp != nullptr && pGameDevice != nullptr) {
+            break;
+        }
         Sleep(100);
     }
-    if (!g_running.load(std::memory_order_relaxed) || hSamp == nullptr) {
+
+    if (!g_running.load(std::memory_order_relaxed) || hSamp == nullptr || pGameDevice == nullptr) {
         return 0;
     }
 
@@ -247,19 +283,17 @@ DWORD WINAPI InitThread(LPVOID) {
         return 0;
     }
 
-    void* endSceneTarget = nullptr;
-    if (!CaptureD3D9VTableEndScene(&endSceneTarget)) {
-        return 0;
-    }
+    auto** vtable = *reinterpret_cast<void***>(pGameDevice);
+    g_ResetAddr         = vtable[16];
+    g_EndSceneAddr      = vtable[42];
+    g_DrawHealthBarAddr = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(hSamp) + tagOffset);
 
     if (MH_Initialize() != MH_OK) {
         return 0;
     }
 
-    g_EndSceneAddr = endSceneTarget;
-    g_DrawHealthBarAddr = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(hSamp) + tagOffset);
-
-    if (MH_CreateHook(g_EndSceneAddr, reinterpret_cast<LPVOID>(&Hooked_EndScene), reinterpret_cast<LPVOID*>(&g_OrigEndScene)) != MH_OK ||
+    if (MH_CreateHook(g_ResetAddr, reinterpret_cast<LPVOID>(&Hooked_Reset), reinterpret_cast<LPVOID*>(&g_OrigReset)) != MH_OK ||
+        MH_CreateHook(g_EndSceneAddr, reinterpret_cast<LPVOID>(&Hooked_EndScene), reinterpret_cast<LPVOID*>(&g_OrigEndScene)) != MH_OK ||
         MH_CreateHook(g_DrawHealthBarAddr, reinterpret_cast<LPVOID>(&Hooked_DrawHealthBar), reinterpret_cast<LPVOID*>(&g_OrigDrawHealthBar)) != MH_OK) {
         MH_Uninitialize();
         return 0;
@@ -294,6 +328,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reasonForCall, LPVOID) {
             MH_DisableHook(MH_ALL_HOOKS);
             MH_Uninitialize();
             g_hooksInstalled.store(false, std::memory_order_release);
+        }
+        if (g_pStateBlock != nullptr) {
+            g_pStateBlock->Release();
+            g_pStateBlock = nullptr;
         }
         break;
     }
