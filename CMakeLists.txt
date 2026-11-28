@@ -14,6 +14,7 @@ FetchContent_MakeAvailable(minhook)
 
 add_library(chabar SHARED src/main.cpp)
 
+target_include_directories(chabar PRIVATE "${minhook_SOURCE_DIR}/include")
 target_link_libraries(chabar PRIVATE minhook d3d9)
 
 set_target_properties(chabar PROPERTIES
