@@ -1,10 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
-project(chabar_asi LANGUAGES CXX)
+project(chabar_asi LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-set(MINHOOK_BUILD_TEST OFF CACHE BOOL "" FORCE)
 
 include(FetchContent)
 FetchContent_Declare(
@@ -14,18 +12,31 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(minhook)
 
-add_library(chabar SHARED src/main.cpp)
+set(MINHOOK_SOURCES
+    "${minhook_SOURCE_DIR}/src/buffer.c"
+    "${minhook_SOURCE_DIR}/src/hook.c"
+    "${minhook_SOURCE_DIR}/src/trampoline.c"
+    "${minhook_SOURCE_DIR}/src/hde/hde32.c"
+)
 
-target_include_directories(chabar PRIVATE "${minhook_SOURCE_DIR}/include")
-target_link_libraries(chabar PRIVATE minhook d3d9)
+add_library(chabar SHARED
+    src/main.cpp
+    ${MINHOOK_SOURCES}
+)
+
+target_include_directories(chabar PRIVATE
+    "${minhook_SOURCE_DIR}/include"
+    "${minhook_SOURCE_DIR}/src"
+)
+
+target_link_libraries(chabar PRIVATE d3d9)
 
 set_target_properties(chabar PROPERTIES
     OUTPUT_NAME "chabar"
     SUFFIX ".asi"
     PREFIX ""
-    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
 if(MSVC)
