@@ -24,6 +24,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: chabar-asi-x86
-          path: |
-            build/Release/chabar.asi
-            build/bin/Release/chabar.asi
+          path: build/bin/Release/chabar.asi
