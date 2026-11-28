@@ -13,4 +13,3 @@ Optimized C++ `.asi` port of `chabar.lua` for GTA San Andreas / SA-MP (`0.3.7-R1
 cmake -B build -A Win32
 cmake --build build --config Release
 ```
-Output binary: `build/Release/chabar.asi`
