@@ -1,3 +1,5 @@
+// chabar.asi - C++ port of chabar.lua (circle health/armour bars over player heads)
+// GTA SA 1.0 US + SA-MP 0.3.7-R1 / 0.3.7-R3-1
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -7,151 +9,215 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <cstdint>
 
 namespace {
 
-constexpr int kCircleSegments = 50;
-constexpr float kPi = 3.14159265358979323846f;
-constexpr DWORD kFVF_TLVertex = D3DFVF_XYZRHW | D3DFVF_DIFFUSE;
+// ---------------- Config (same values as chabar.lua) ----------------
+constexpr float kInnerSize   = 65.0f / 10.0f - 2.0f; // 4.5
+constexpr float kOuterOffset = 2.0f;
+constexpr float kOuterSize   = kInnerSize + kOuterOffset; // 6.5
+constexpr float kBaseY       = 21.0f;
+constexpr float kArmourGap   = 10.0f;
+constexpr float kMaxDistance = 45.0f;
+constexpr DWORD kHealthRGB   = 0xB22222;
+constexpr DWORD kArmourRGB   = 0xAAAAAA;
+constexpr DWORD kBgRGB       = 0x000000;
 
-struct D3DTLVertex {
-    float x, y, z, rhw;
-    D3DCOLOR color;
+// ---------------- Game / SA-MP addresses ----------------
+constexpr uintptr_t kGameDevicePtr   = 0xC97C28; // IDirect3DDevice9*
+constexpr uintptr_t kCalcScreenCoors = 0x70CE30; // CSprite::CalcScreenCoors (1.0 US)
+constexpr DWORD kEP_R1   = 0x31DF13;
+constexpr DWORD kEP_R3_1 = 0xCC4D0;
+constexpr DWORD kOff_R1   = 0x689C0; // CPlayerTags::DrawHealthBar
+constexpr DWORD kOff_R3_1 = 0x6C930;
+
+constexpr int   kSegments = 50;
+constexpr float kPi = 3.14159265358979323846f;
+constexpr DWORD kFVF = D3DFVF_XYZRHW | D3DFVF_DIFFUSE;
+
+struct Vec3 { float x, y, z; };
+struct TLVertex { float x, y, z, rhw; D3DCOLOR color; };
+
+using CalcScreenCoors_t = bool(__cdecl*)(const Vec3* in, Vec3* out, float* w, float* h, bool farClip, bool nearClip);
+using DrawHealthBar_t   = void(__fastcall*)(void* self, void* edx, Vec3* pos, float health, float armour, float dist);
+
+std::array<float, kSegments + 1> g_cos{};
+std::array<float, kSegments + 1> g_sin{};
+std::array<TLVertex, kSegments + 2> g_verts{};
+HANDLE g_initThread = nullptr;
+volatile LONG g_running = 1;
+bool g_hooked = false;
+
+IDirect3DDevice9* GetDevice() {
+    return *reinterpret_cast<IDirect3DDevice9**>(kGameDevicePtr);
+}
+
+void DrawCircle(IDirect3DDevice9* dev, float cx, float cy, float diameter, D3DCOLOR color) {
+    g_verts[0] = TLVertex{cx, cy, 0.0f, 1.0f, color};
+    for (int i = 0; i <= kSegments; ++i) {
+        g_verts[i + 1] = TLVertex{cx + g_cos[i] * diameter, cy + g_sin[i] * diameter, 0.0f, 1.0f, color};
+    }
+    dev->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, kSegments, g_verts.data(), sizeof(TLVertex));
+}
+
+void DrawCircleBar(IDirect3DDevice9* dev, float x, float y, float amount, D3DCOLOR fg, D3DCOLOR bg) {
+    amount = std::max(0.0f, std::min(amount, 100.0f));
+    if (amount <= 0.0f) return;
+
+    const int circles = static_cast<int>(std::ceil(amount / 10.0f));
+    // lua: totalSize = Global * (circles/10) = 6.5 * circles
+    float curX = x - (kOuterSize * static_cast<float>(circles)) / 2.0f;
+    for (int i = 0; i < circles; ++i) {
+        DrawCircle(dev, curX, y, kOuterSize, bg);
+        DrawCircle(dev, curX, y, kInnerSize, fg);
+        curX += kOuterSize;
+    }
+}
+
+// Saves the few states we touch, restores them on scope exit.
+struct StateGuard {
+    IDirect3DDevice9* d;
+    DWORD rs[11]{};
+    DWORD tss[4]{};
+    IDirect3DBaseTexture9* tex = nullptr;
+    DWORD fvf = 0;
+    IDirect3DVertexShader9* vs = nullptr;
+    IDirect3DPixelShader9* ps = nullptr;
+    static constexpr D3DRENDERSTATETYPE kRS[11] = {
+        D3DRS_ALPHABLENDENABLE, D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_ZENABLE, D3DRS_ZWRITEENABLE,
+        D3DRS_CULLMODE, D3DRS_LIGHTING, D3DRS_FOGENABLE, D3DRS_ALPHATESTENABLE, D3DRS_STENCILENABLE,
+        D3DRS_SCISSORTESTENABLE};
+    static constexpr D3DTEXTURESTAGESTATETYPE kTSS[4] = {
+        D3DTSS_COLOROP, D3DTSS_COLORARG1, D3DTSS_ALPHAOP, D3DTSS_ALPHAARG1};
+
+    explicit StateGuard(IDirect3DDevice9* dev) : d(dev) {
+        for (int i = 0; i < 11; ++i) d->GetRenderState(kRS[i], &rs[i]);
+        for (int i = 0; i < 4; ++i) d->GetTextureStageState(0, kTSS[i], &tss[i]);
+        d->GetTexture(0, &tex);
+        d->GetFVF(&fvf);
+        d->GetVertexShader(&vs);
+        d->GetPixelShader(&ps);
+
+        d->SetVertexShader(nullptr);
+        d->SetPixelShader(nullptr);
+        d->SetTexture(0, nullptr);
+        d->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        d->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+        d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+        d->SetRenderState(D3DRS_ZENABLE, FALSE);
+        d->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+        d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+        d->SetRenderState(D3DRS_LIGHTING, FALSE);
+        d->SetRenderState(D3DRS_FOGENABLE, FALSE);
+        d->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+        d->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+        d->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+        d->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+        d->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+        d->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+        d->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+        d->SetFVF(kFVF);
+    }
+    ~StateGuard() {
+        for (int i = 0; i < 11; ++i) d->SetRenderState(kRS[i], rs[i]);
+        for (int i = 0; i < 4; ++i) d->SetTextureStageState(0, kTSS[i], tss[i]);
+        d->SetTexture(0, tex);
+        if (tex) tex->Release();
+        d->SetFVF(fvf);
+        d->SetVertexShader(vs);
+        if (vs) vs->Release();
+        d->SetPixelShader(ps);
+        if (ps) ps->Release();
+    }
 };
 
-using EndScene_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9* pDevice);
-using Reset_t    = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9* pDevice, D3DPRESENT_PARAMETERS* pPresentationParameters);
+// Replaces CPlayerTags::DrawHealthBar (thiscall). Original is NOT called, like the lua.
+void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, float armour, float dist) {
+    if (!pos || !std::isfinite(dist)) return;
 
-EndScene_t g_OrigEndScene = nullptr;
-Reset_t    g_OrigReset    = nullptr;
-void*      g_EndSceneAddr = nullptr;
-void*      g_ResetAddr    = nullptr;
+    const float alphaMod = std::max(0.0f, std::min(1.0f, 1.0f - (dist / kMaxDistance)));
+    const DWORD a = static_cast<DWORD>(std::floor(alphaMod * 255.0f));
+    if (a == 0) return;
 
-std::atomic<bool> g_running{true};
-std::atomic<bool> g_hooksInstalled{false};
-std::atomic<bool> g_deviceReady{false};
-HANDLE            g_initThread = nullptr;
+    IDirect3DDevice9* dev = GetDevice();
+    if (!dev) return;
 
-std::array<float, kCircleSegments + 1> g_unitCos{};
-std::array<float, kCircleSegments + 1> g_unitSin{};
-std::array<D3DTLVertex, kCircleSegments + 2> g_polyVerts{};
+    Vec3 world{pos->x, pos->y, dist * 0.047499999f + pos->z + 0.2f};
+    Vec3 scr{};
+    float w = 0.0f, h = 0.0f;
+    auto calc = reinterpret_cast<CalcScreenCoors_t>(kCalcScreenCoors);
+    if (!calc(&world, &scr, &w, &h, false, true)) return; // behind camera
 
-void InitUnitCircleTable() {
-    for (int i = 0; i <= kCircleSegments; ++i) {
-        const float angle = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(kCircleSegments);
-        g_unitCos[i] = std::cos(angle) * 0.5f;
-        g_unitSin[i] = std::sin(angle) * 0.5f;
+    D3DVIEWPORT9 vp{};
+    if (FAILED(dev->GetViewport(&vp))) return;
+    if (scr.x < 0.0f || scr.y < 0.0f || scr.x > static_cast<float>(vp.Width) || scr.y > static_cast<float>(vp.Height)) return;
+
+    const D3DCOLOR hp = (a << 24) | kHealthRGB;
+    const D3DCOLOR ar = (a << 24) | kArmourRGB;
+    const D3DCOLOR bg = (a << 24) | kBgRGB;
+
+    float y = scr.y + kBaseY;
+    StateGuard guard(dev);
+    if (armour > 0.0f) {
+        DrawCircleBar(dev, scr.x, y, armour, ar, bg);
+        y += kArmourGap;
     }
-}
-
-void DrawPolygonD3D9(IDirect3DDevice9* dev, float cx, float cy, float width, float height, D3DCOLOR color) {
-    if (!dev || !std::isfinite(cx) || !std::isfinite(cy)) return;
-
-    g_polyVerts[0] = D3DTLVertex{cx, cy, 0.0f, 1.0f, color};
-    for (int i = 0; i <= kCircleSegments; ++i) {
-        g_polyVerts[i + 1] = D3DTLVertex{
-            cx + (g_unitCos[i] * width),
-            cy + (g_unitSin[i] * height),
-            0.0f,
-            1.0f,
-            color
-        };
+    if (health > 0.0f) {
+        DrawCircleBar(dev, scr.x, y, health, hp, bg);
     }
-
-    dev->SetFVF(kFVF_TLVertex);
-    dev->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, kCircleSegments, g_polyVerts.data(), sizeof(D3DTLVertex));
-}
-
-HRESULT STDMETHODCALLTYPE Hooked_EndScene(IDirect3DDevice9* pDevice) {
-    if (pDevice != nullptr && g_deviceReady.load(std::memory_order_acquire)) {
-        // Safe D3D9 rendering hook point on 0.3.7-R1
-        (void)DrawPolygonD3D9;
-    }
-    return g_OrigEndScene(pDevice);
-}
-
-HRESULT STDMETHODCALLTYPE Hooked_Reset(IDirect3DDevice9* pDevice, D3DPRESENT_PARAMETERS* pPresentationParameters) {
-    g_deviceReady.store(false, std::memory_order_release);
-    const HRESULT hr = g_OrigReset(pDevice, pPresentationParameters);
-    if (SUCCEEDED(hr)) {
-        g_deviceReady.store(true, std::memory_order_release);
-    }
-    return hr;
 }
 
 DWORD WINAPI InitThread(LPVOID) {
-    InitUnitCircleTable();
+    for (int i = 0; i <= kSegments; ++i) {
+        const float ang = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(kSegments);
+        g_cos[i] = std::cos(ang) * 0.5f; // diameter -> radius
+        g_sin[i] = std::sin(ang) * 0.5f;
+    }
 
-    HMODULE hSamp = nullptr;
-    IDirect3DDevice9* pGameDevice = nullptr;
-
-    while (g_running.load(std::memory_order_relaxed)) {
-        if (hSamp == nullptr) {
-            hSamp = GetModuleHandleA("samp.dll");
-        }
-        if (pGameDevice == nullptr) {
-            pGameDevice = *reinterpret_cast<IDirect3DDevice9**>(0xC97C28);
-        }
-        if (hSamp != nullptr && pGameDevice != nullptr) {
-            break;
-        }
+    HMODULE samp = nullptr;
+    while (InterlockedCompareExchange(&g_running, 1, 1)) {
+        samp = GetModuleHandleA("samp.dll");
+        if (samp && GetDevice()) break;
         Sleep(100);
     }
+    if (!samp) return 0;
+    Sleep(1000); // let samp.dll finish its own init
 
-    if (!g_running.load(std::memory_order_relaxed) || hSamp == nullptr || pGameDevice == nullptr) {
-        return 0;
-    }
+    auto base = reinterpret_cast<uintptr_t>(samp);
+    const LONG ntOff = *reinterpret_cast<LONG*>(base + 0x3C);
+    const DWORD ep = *reinterpret_cast<DWORD*>(base + ntOff + 0x28);
 
-    auto** vtable = *reinterpret_cast<void***>(pGameDevice);
-    g_ResetAddr    = vtable[16];
-    g_EndSceneAddr = vtable[42];
+    DWORD off = 0;
+    if (ep == kEP_R1) off = kOff_R1;
+    else if (ep == kEP_R3_1) off = kOff_R3_1;
+    else return 0; // unsupported SA-MP version
 
-    if (MH_Initialize() != MH_OK) {
-        return 0;
-    }
-
-    if (MH_CreateHook(g_ResetAddr, reinterpret_cast<LPVOID>(&Hooked_Reset), reinterpret_cast<LPVOID*>(&g_OrigReset)) != MH_OK ||
-        MH_CreateHook(g_EndSceneAddr, reinterpret_cast<LPVOID>(&Hooked_EndScene), reinterpret_cast<LPVOID*>(&g_OrigEndScene)) != MH_OK) {
+    if (MH_Initialize() != MH_OK) return 0;
+    if (MH_CreateHook(reinterpret_cast<LPVOID>(base + off), reinterpret_cast<LPVOID>(&Hooked_DrawHealthBar), nullptr) != MH_OK ||
+        MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
         MH_Uninitialize();
         return 0;
     }
-
-    if (MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
-        MH_Uninitialize();
-        return 0;
-    }
-
-    g_deviceReady.store(true, std::memory_order_release);
-    g_hooksInstalled.store(true, std::memory_order_release);
+    g_hooked = true;
     return 0;
 }
 
 } // namespace
 
-BOOL APIENTRY DllMain(HMODULE hModule, DWORD reasonForCall, LPVOID) {
-    switch (reasonForCall) {
-    case DLL_PROCESS_ATTACH:
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
-        g_initThread = CreateThread(nullptr, 0, InitThread, hModule, 0, nullptr);
-        break;
-
-    case DLL_PROCESS_DETACH:
-        g_deviceReady.store(false, std::memory_order_release);
-        g_running.store(false, std::memory_order_release);
-        if (g_initThread != nullptr) {
-            WaitForSingleObject(g_initThread, 2000);
-            CloseHandle(g_initThread);
-            g_initThread = nullptr;
-        }
-        if (g_hooksInstalled.load(std::memory_order_acquire)) {
+        g_initThread = CreateThread(nullptr, 0, InitThread, nullptr, 0, nullptr);
+    } else if (reason == DLL_PROCESS_DETACH) {
+        InterlockedExchange(&g_running, 0);
+        if (g_hooked) {
             MH_DisableHook(MH_ALL_HOOKS);
             MH_Uninitialize();
-            g_hooksInstalled.store(false, std::memory_order_release);
+            g_hooked = false;
         }
-        break;
+        if (g_initThread) { CloseHandle(g_initThread); g_initThread = nullptr; }
     }
     return TRUE;
 }
