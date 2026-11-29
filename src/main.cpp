@@ -1,6 +1,5 @@
 // chabar.asi - circle health/armour bar over player heads
 // GTA SA 1.0 US + SA-MP 0.3.7-R1 / 0.3.7-R3-1
-// Style: one row of 10 small circles. Yellow = armour, red = health, dark red = lost. Lost health drains with a pale trail.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -45,8 +44,9 @@ constexpr float kTrailSpeed  = 5.0f;  // drain speed (higher = faster)
 constexpr float kTrailMinHps = 12.0f; // minimum drain speed (hp per second)
 constexpr float kMatchRadius = 4.0f;  // meters, to re-identify a player between frames
 
-// Set true to skip drawing healthbars while a SA-MP dialog is open
-constexpr bool kSkipWhenDialogOpen = false;
+// Keep cursor visible when a SA-MP dialog opens and avoid D3D9 state churn during dialogs
+constexpr bool kEnsureDialogCursor = true;
+constexpr bool kHideHealthbarsOnDialog = false;
 
 // nametag font (SA-MP R1). Same as /fontsize but ONLY for the nametag font, chat stays normal.
 // /fontsize -3 = 6 px smaller (SA-MP does fontsize*2). Do NOT also type /fontsize -3.
@@ -61,7 +61,7 @@ constexpr DWORD kOff_R1 = 0x689C0, kOff_R3_1 = 0x6C930;
 
 // SA-MP CDialog** pointer offsets and iIsOpen offset
 constexpr DWORD kDialogPtr_R1 = 0x21A0B8, kDialogPtr_R3_1 = 0x26E898;
-constexpr DWORD kDialogOpenOff_R1 = 0x28, kDialogOpenOff_R3_1 = 0x28;
+constexpr DWORD kDialogOpenOff = 0x28;
 
 constexpr DWORD kFVF = D3DFVF_XYZRHW | D3DFVF_DIFFUSE;
 constexpr int kSquares = 10;
@@ -72,7 +72,6 @@ struct Vec3 { float x, y, z; };
 struct TLVertex { float x, y, z, rhw; D3DCOLOR color; };
 using CalcScreenCoors_t = bool(__cdecl*)(const Vec3*, Vec3*, float*, float*, bool, bool);
 
-// 10 circles * 6 layers * kSeg triangles * 3 verts
 std::array<TLVertex, kSquares * 6 * kSeg * 3> g_buf{};
 struct Tab { float c[kSeg + 1], s[kSeg + 1]; Tab() { for (int i = 0; i <= kSeg; ++i) { c[i] = std::cos(2.0f * kPi * i / kSeg); s[i] = std::sin(2.0f * kPi * i / kSeg); } } };
 const Tab g_tab;
@@ -84,6 +83,7 @@ HANDLE g_initThread = nullptr;
 volatile LONG g_running = 1;
 bool g_hooked = false;
 bool g_mhInit = false;
+bool g_dialogCursorShown = false;
 
 void Log(const char* fmt, ...) {
     char path[MAX_PATH];
@@ -100,21 +100,32 @@ IDirect3DDevice9* GetDevice() { return *reinterpret_cast<IDirect3DDevice9**>(kGa
 
 bool IsSampDialogOpen() {
     if (!g_sampBase) return false;
-    DWORD ptrOff = 0, openOff = 0;
-    if (g_sampEp == kEP_R1) { ptrOff = kDialogPtr_R1; openOff = kDialogOpenOff_R1; }
-    else if (g_sampEp == kEP_R3_1) { ptrOff = kDialogPtr_R3_1; openOff = kDialogOpenOff_R3_1; }
+    DWORD ptrOff = 0;
+    if (g_sampEp == kEP_R1) ptrOff = kDialogPtr_R1;
+    else if (g_sampEp == kEP_R3_1) ptrOff = kDialogPtr_R3_1;
     else return false;
 
     uintptr_t pDialogAddr = g_sampBase + ptrOff;
     if (IsBadReadPtr(reinterpret_cast<void*>(pDialogAddr), sizeof(uintptr_t))) return false;
     uintptr_t pDialog = *reinterpret_cast<uintptr_t*>(pDialogAddr);
-    if (!pDialog || IsBadReadPtr(reinterpret_cast<void*>(pDialog + openOff), sizeof(int))) return false;
+    if (!pDialog || IsBadReadPtr(reinterpret_cast<void*>(pDialog + kDialogOpenOff), sizeof(int))) return false;
 
-    int isOpen = *reinterpret_cast<int*>(pDialog + openOff);
-    return isOpen != 0;
+    return *reinterpret_cast<int*>(pDialog + kDialogOpenOff) != 0;
 }
 
-// Filled circle (triangle fan as triangle list). Everything right of clipX is cut off (for partial fill).
+void SyncDialogCursorState(bool dialogOpen) {
+    if (!kEnsureDialogCursor) return;
+    if (dialogOpen) {
+        if (!g_dialogCursorShown) {
+            while (ShowCursor(TRUE) < 0) {}
+            g_dialogCursorShown = true;
+        }
+        SetCursor(LoadCursorA(nullptr, IDC_ARROW));
+    } else if (g_dialogCursorShown) {
+        g_dialogCursorShown = false;
+    }
+}
+
 void PushCircle(float cx, float cy, float diameter, D3DCOLOR c, float clipX) {
     if (g_n + kSeg * 3 > g_buf.size()) return;
     const float r = diameter * 0.5f;
@@ -129,8 +140,6 @@ void PushCircle(float cx, float cy, float diameter, D3DCOLOR c, float clipX) {
 inline float Clamp01(float v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
 inline DWORD WithA(DWORD a, DWORD rgb) { return (a << 24) | rgb; }
 
-// One row of 10 circles. Layers (bottom -> top):
-// black outline, dark empty, pale health trail, red health, pale armour trail, yellow armour.
 void PushBar(float cx0, float y, float hp, float hpShown, float ar, float arShown, DWORD alpha, float s) {
     const float step = kStep * s, outer = kDotOuter * s, inner = kDotInner * s;
     const float startX = std::floor(cx0 - step * kSquares * 0.5f + step * 0.5f);
@@ -152,7 +161,6 @@ void PushBar(float cx0, float y, float hp, float hpShown, float ar, float arShow
     }
 }
 
-// ---- per-player drain animation (SA-MP gives no player id, so we match by world position) ----
 struct Tracked {
     Vec3 pos{}; float hp = 0, ar = 0, hpShown = 0, arShown = 0, holdHp = 0, holdAr = 0;
     double lastT = 0; unsigned lastFrame = 0; bool used = false;
@@ -178,7 +186,7 @@ void StepTrail(float cur, float& prev, float& shown, float& hold, float dt) {
 }
 
 Tracked& GetTracked(const Vec3& p, float hp, float ar, double now) {
-    if (now - g_lastCallT > 0.0015) ++g_frame; // new frame
+    if (now - g_lastCallT > 0.0015) ++g_frame;
     g_lastCallT = now;
     Tracked* best = nullptr; float bd = kMatchRadius * kMatchRadius;
     Tracked* free_ = nullptr;
@@ -218,10 +226,7 @@ struct StateGuard {
         for (int i = 0; i < 11; ++i) d->GetRenderState(kRS[i], &rs[i]);
         for (int i = 0; i < 4; ++i) d->GetTextureStageState(0, kTSS[i], &tss[i]);
         d->GetTexture(0, &tex); d->GetFVF(&fvf); d->GetVertexShader(&vs); d->GetPixelShader(&ps);
-
-        d->SetVertexShader(nullptr);
-        d->SetPixelShader(nullptr);
-        d->SetTexture(0, nullptr);
+        d->SetVertexShader(nullptr); d->SetPixelShader(nullptr); d->SetTexture(0, nullptr);
         d->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
         d->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
         d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
@@ -242,20 +247,18 @@ struct StateGuard {
     ~StateGuard() {
         for (int i = 0; i < 11; ++i) d->SetRenderState(kRS[i], rs[i]);
         for (int i = 0; i < 4; ++i) d->SetTextureStageState(0, kTSS[i], tss[i]);
-        d->SetTexture(0, tex);
-        if (tex) tex->Release();
+        d->SetTexture(0, tex); if (tex) tex->Release();
         d->SetFVF(fvf);
-        d->SetVertexShader(vs);
-        if (vs) vs->Release();
-        d->SetPixelShader(ps);
-        if (ps) ps->Release();
+        d->SetVertexShader(vs); if (vs) vs->Release();
+        d->SetPixelShader(ps); if (ps) ps->Release();
     }
 };
 
-// Replaces CPlayerTags::DrawHealthBar (thiscall). Original not called.
 void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, float armour, float dist) {
+    const bool dialogOpen = IsSampDialogOpen();
+    SyncDialogCursorState(dialogOpen);
+    if (dialogOpen && kHideHealthbarsOnDialog) return;
     if (!pos || !std::isfinite(dist) || dist >= kFadeEnd) return;
-    if (kSkipWhenDialogOpen && IsSampDialogOpen()) return;
 
     float t = (dist <= kFadeStart) ? 1.0f : 1.0f - (dist - kFadeStart) / (kFadeEnd - kFadeStart);
     t = std::max(0.0f, std::min(1.0f, t));
@@ -292,8 +295,6 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
     dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(g_n / 3), g_buf.data(), sizeof(TLVertex));
 }
 
-// ---- nametag font height (samp.dll R1: 0x100b3c60 = base(14/16/18/20 by screen width) + fontsize*2) ----
-// Only caller is the function that builds the nametag/3D text fonts (0x1006728a), chat uses a different getter.
 constexpr DWORD kOff_FontHeight_R1 = 0xB3C60;
 using FontHeight_t = int(__cdecl*)();
 FontHeight_t g_origFontHeight = nullptr;
@@ -306,9 +307,8 @@ int __cdecl Hooked_FontHeight() {
 
 bool HookFontHeight(uintptr_t base) {
     const uintptr_t addr = base + kOff_FontHeight_R1;
-    // mov eax,[0xC17044] ; cmp eax,0x400  -> makes sure this is the exact R1 function
     static const unsigned char sig[10] = {0xA1, 0x44, 0x70, 0xC1, 0x00, 0x3D, 0x00, 0x04, 0x00, 0x00};
-    for (int i = 0; i < 1500 && InterlockedCompareExchange(&g_running, 1, 1); ++i) { // wait up to ~30 s
+    for (int i = 0; i < 1500 && InterlockedCompareExchange(&g_running, 1, 1); ++i) {
         if (!IsBadReadPtr(reinterpret_cast<void*>(addr), sizeof(sig)) && memcmp(reinterpret_cast<void*>(addr), sig, sizeof(sig)) == 0) {
             MH_STATUS st = MH_CreateHook(reinterpret_cast<LPVOID>(addr), reinterpret_cast<LPVOID>(&Hooked_FontHeight),
                                          reinterpret_cast<LPVOID*>(&g_origFontHeight));
@@ -327,7 +327,6 @@ DWORD WINAPI InitThread(LPVOID) {
     if (MH_Initialize() != MH_OK) { Log("chabar: MH_Initialize failed"); return 0; }
     g_mhInit = true;
 
-    // 1) wait for samp.dll as early as possible (font is built soon after D3D starts)
     HMODULE samp = nullptr;
     while (InterlockedCompareExchange(&g_running, 1, 1)) {
         samp = GetModuleHandleA("samp.dll");
@@ -348,10 +347,8 @@ DWORD WINAPI InitThread(LPVOID) {
     else if (ep == kEP_R3_1) off = kOff_R3_1;
     else { Log("chabar: unsupported SA-MP version"); return 0; }
 
-    // 2) nametag font height (R1 only)
     if (ep == kEP_R1) HookFontHeight(base);
 
-    // 3) health bar hook once the game device exists
     while (InterlockedCompareExchange(&g_running, 1, 1) && !GetDevice()) Sleep(100);
     Sleep(1000);
 
