@@ -44,6 +44,10 @@ constexpr float kTrailHold   = 0.35f; // seconds the trail stays before draining
 constexpr float kTrailSpeed  = 5.0f;  // drain speed (higher = faster)
 constexpr float kTrailMinHps = 12.0f; // minimum drain speed (hp per second)
 constexpr float kMatchRadius = 4.0f;  // meters, to re-identify a player between frames
+
+// Set true to skip drawing healthbars while a SA-MP dialog is open
+constexpr bool kSkipWhenDialogOpen = false;
+
 // nametag font (SA-MP R1). Same as /fontsize but ONLY for the nametag font, chat stays normal.
 // /fontsize -3 = 6 px smaller (SA-MP does fontsize*2). Do NOT also type /fontsize -3.
 constexpr bool kShrinkNametagFont = true;
@@ -54,6 +58,11 @@ constexpr uintptr_t kGameDevicePtr   = 0xC97C28;
 constexpr uintptr_t kCalcScreenCoors = 0x70CE30;
 constexpr DWORD kEP_R1 = 0x31DF13, kEP_R3_1 = 0xCC4D0;
 constexpr DWORD kOff_R1 = 0x689C0, kOff_R3_1 = 0x6C930;
+
+// SA-MP CDialog** pointer offsets and iIsOpen offset
+constexpr DWORD kDialogPtr_R1 = 0x21A0B8, kDialogPtr_R3_1 = 0x26E898;
+constexpr DWORD kDialogOpenOff_R1 = 0x28, kDialogOpenOff_R3_1 = 0x28;
+
 constexpr DWORD kFVF = D3DFVF_XYZRHW | D3DFVF_DIFFUSE;
 constexpr int kSquares = 10;
 constexpr int kSeg = 12; // circle smoothness (tiny circles, 12 is plenty)
@@ -69,6 +78,8 @@ struct Tab { float c[kSeg + 1], s[kSeg + 1]; Tab() { for (int i = 0; i <= kSeg; 
 const Tab g_tab;
 size_t g_n = 0;
 HMODULE g_self = nullptr;
+uintptr_t g_sampBase = 0;
+DWORD g_sampEp = 0;
 HANDLE g_initThread = nullptr;
 volatile LONG g_running = 1;
 bool g_hooked = false;
@@ -86,6 +97,22 @@ void Log(const char* fmt, ...) {
 }
 
 IDirect3DDevice9* GetDevice() { return *reinterpret_cast<IDirect3DDevice9**>(kGameDevicePtr); }
+
+bool IsSampDialogOpen() {
+    if (!g_sampBase) return false;
+    DWORD ptrOff = 0, openOff = 0;
+    if (g_sampEp == kEP_R1) { ptrOff = kDialogPtr_R1; openOff = kDialogOpenOff_R1; }
+    else if (g_sampEp == kEP_R3_1) { ptrOff = kDialogPtr_R3_1; openOff = kDialogOpenOff_R3_1; }
+    else return false;
+
+    uintptr_t pDialogAddr = g_sampBase + ptrOff;
+    if (IsBadReadPtr(reinterpret_cast<void*>(pDialogAddr), sizeof(uintptr_t))) return false;
+    uintptr_t pDialog = *reinterpret_cast<uintptr_t*>(pDialogAddr);
+    if (!pDialog || IsBadReadPtr(reinterpret_cast<void*>(pDialog + openOff), sizeof(int))) return false;
+
+    int isOpen = *reinterpret_cast<int*>(pDialog + openOff);
+    return isOpen != 0;
+}
 
 // Filled circle (triangle fan as triangle list). Everything right of clipX is cut off (for partial fill).
 void PushCircle(float cx, float cy, float diameter, D3DCOLOR c, float clipX) {
@@ -191,7 +218,10 @@ struct StateGuard {
         for (int i = 0; i < 11; ++i) d->GetRenderState(kRS[i], &rs[i]);
         for (int i = 0; i < 4; ++i) d->GetTextureStageState(0, kTSS[i], &tss[i]);
         d->GetTexture(0, &tex); d->GetFVF(&fvf); d->GetVertexShader(&vs); d->GetPixelShader(&ps);
-        d->SetVertexShader(nullptr); d->SetPixelShader(nullptr); d->SetTexture(0, nullptr);
+
+        d->SetVertexShader(nullptr);
+        d->SetPixelShader(nullptr);
+        d->SetTexture(0, nullptr);
         d->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
         d->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
         d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
@@ -212,16 +242,20 @@ struct StateGuard {
     ~StateGuard() {
         for (int i = 0; i < 11; ++i) d->SetRenderState(kRS[i], rs[i]);
         for (int i = 0; i < 4; ++i) d->SetTextureStageState(0, kTSS[i], tss[i]);
-        d->SetTexture(0, tex); if (tex) tex->Release();
+        d->SetTexture(0, tex);
+        if (tex) tex->Release();
         d->SetFVF(fvf);
-        d->SetVertexShader(vs); if (vs) vs->Release();
-        d->SetPixelShader(ps); if (ps) ps->Release();
+        d->SetVertexShader(vs);
+        if (vs) vs->Release();
+        d->SetPixelShader(ps);
+        if (ps) ps->Release();
     }
 };
 
 // Replaces CPlayerTags::DrawHealthBar (thiscall). Original not called.
 void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, float armour, float dist) {
     if (!pos || !std::isfinite(dist) || dist >= kFadeEnd) return;
+    if (kSkipWhenDialogOpen && IsSampDialogOpen()) return;
 
     float t = (dist <= kFadeStart) ? 1.0f : 1.0f - (dist - kFadeStart) / (kFadeEnd - kFadeStart);
     t = std::max(0.0f, std::min(1.0f, t));
@@ -305,6 +339,8 @@ DWORD WINAPI InitThread(LPVOID) {
     auto base = reinterpret_cast<uintptr_t>(samp);
     const LONG ntOff = *reinterpret_cast<LONG*>(base + 0x3C);
     const DWORD ep = *reinterpret_cast<DWORD*>(base + ntOff + 0x28);
+    g_sampBase = base;
+    g_sampEp = ep;
     Log("chabar: samp.dll entry point 0x%X", ep);
 
     DWORD off = 0;
