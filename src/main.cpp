@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdarg>
+#include <intrin.h>
+#include <wingdi.h>
 #include <cstring>
 
 namespace {
@@ -42,6 +44,10 @@ constexpr float kTrailHold   = 0.35f; // seconds the trail stays before draining
 constexpr float kTrailSpeed  = 5.0f;  // drain speed (higher = faster)
 constexpr float kTrailMinHps = 12.0f; // minimum drain speed (hp per second)
 constexpr float kMatchRadius = 4.0f;  // meters, to re-identify a player between frames
+// nametag font (SA-MP R1). Same as /fontsize but ONLY for the nametag font, chat stays normal.
+// /fontsize -3 = 6 px smaller (SA-MP does fontsize*2). Do NOT also type /fontsize -3.
+constexpr bool kShrinkNametagFont = true;
+constexpr int  kNametagFontShrink = 6;
 // ======================================================
 
 constexpr uintptr_t kGameDevicePtr   = 0xC97C28;
@@ -66,6 +72,7 @@ HMODULE g_self = nullptr;
 HANDLE g_initThread = nullptr;
 volatile LONG g_running = 1;
 bool g_hooked = false;
+bool g_mhInit = false;
 
 void Log(const char* fmt, ...) {
     char path[MAX_PATH];
@@ -251,16 +258,49 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
     dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(g_n / 3), g_buf.data(), sizeof(TLVertex));
 }
 
+// ---- nametag font height (samp.dll R1: 0x100b3c60 = base(14/16/18/20 by screen width) + fontsize*2) ----
+// Only caller is the function that builds the nametag/3D text fonts (0x1006728a), chat uses a different getter.
+constexpr DWORD kOff_FontHeight_R1 = 0xB3C60;
+using FontHeight_t = int(__cdecl*)();
+FontHeight_t g_origFontHeight = nullptr;
+
+int __cdecl Hooked_FontHeight() {
+    int h = g_origFontHeight();
+    if (!kShrinkNametagFont) return h;
+    return std::max(6, h - kNametagFontShrink);
+}
+
+bool HookFontHeight(uintptr_t base) {
+    const uintptr_t addr = base + kOff_FontHeight_R1;
+    // mov eax,[0xC17044] ; cmp eax,0x400  -> makes sure this is the exact R1 function
+    static const unsigned char sig[10] = {0xA1, 0x44, 0x70, 0xC1, 0x00, 0x3D, 0x00, 0x04, 0x00, 0x00};
+    for (int i = 0; i < 1500 && InterlockedCompareExchange(&g_running, 1, 1); ++i) { // wait up to ~30 s
+        if (!IsBadReadPtr(reinterpret_cast<void*>(addr), sizeof(sig)) && memcmp(reinterpret_cast<void*>(addr), sig, sizeof(sig)) == 0) {
+            MH_STATUS st = MH_CreateHook(reinterpret_cast<LPVOID>(addr), reinterpret_cast<LPVOID>(&Hooked_FontHeight),
+                                         reinterpret_cast<LPVOID*>(&g_origFontHeight));
+            if (st == MH_OK) st = MH_EnableHook(reinterpret_cast<LPVOID>(addr));
+            Log("chabar: nametag font height hook: %s", MH_StatusToString(st));
+            return st == MH_OK;
+        }
+        Sleep(20);
+    }
+    Log("chabar: font height signature not found (not R1?)");
+    return false;
+}
+
 DWORD WINAPI InitThread(LPVOID) {
     Log("chabar: init thread start");
+    if (MH_Initialize() != MH_OK) { Log("chabar: MH_Initialize failed"); return 0; }
+    g_mhInit = true;
+
+    // 1) wait for samp.dll as early as possible (font is built soon after D3D starts)
     HMODULE samp = nullptr;
     while (InterlockedCompareExchange(&g_running, 1, 1)) {
         samp = GetModuleHandleA("samp.dll");
-        if (samp && GetDevice()) break;
-        Sleep(100);
+        if (samp) break;
+        Sleep(2);
     }
     if (!samp) { Log("chabar: samp.dll not found"); return 0; }
-    Sleep(1000);
 
     auto base = reinterpret_cast<uintptr_t>(samp);
     const LONG ntOff = *reinterpret_cast<LONG*>(base + 0x3C);
@@ -272,11 +312,17 @@ DWORD WINAPI InitThread(LPVOID) {
     else if (ep == kEP_R3_1) off = kOff_R3_1;
     else { Log("chabar: unsupported SA-MP version"); return 0; }
 
-    if (MH_Initialize() != MH_OK) { Log("chabar: MH_Initialize failed"); return 0; }
+    // 2) nametag font height (R1 only)
+    if (ep == kEP_R1) HookFontHeight(base);
+
+    // 3) health bar hook once the game device exists
+    while (InterlockedCompareExchange(&g_running, 1, 1) && !GetDevice()) Sleep(100);
+    Sleep(1000);
+
     MH_STATUS st = MH_CreateHook(reinterpret_cast<LPVOID>(base + off), reinterpret_cast<LPVOID>(&Hooked_DrawHealthBar), nullptr);
-    if (st != MH_OK) { Log("chabar: MH_CreateHook failed: %s", MH_StatusToString(st)); MH_Uninitialize(); return 0; }
-    st = MH_EnableHook(MH_ALL_HOOKS);
-    if (st != MH_OK) { Log("chabar: MH_EnableHook failed: %s", MH_StatusToString(st)); MH_Uninitialize(); return 0; }
+    if (st != MH_OK) { Log("chabar: MH_CreateHook failed: %s", MH_StatusToString(st)); return 0; }
+    st = MH_EnableHook(reinterpret_cast<LPVOID>(base + off));
+    if (st != MH_OK) { Log("chabar: MH_EnableHook failed: %s", MH_StatusToString(st)); return 0; }
     g_hooked = true;
     Log("chabar: hook OK at samp.dll+0x%X", off);
     return 0;
@@ -291,7 +337,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         g_initThread = CreateThread(nullptr, 0, InitThread, nullptr, 0, nullptr);
     } else if (reason == DLL_PROCESS_DETACH) {
         InterlockedExchange(&g_running, 0);
-        if (g_hooked) { MH_DisableHook(MH_ALL_HOOKS); MH_Uninitialize(); g_hooked = false; }
+        if (g_mhInit) { MH_DisableHook(MH_ALL_HOOKS); MH_Uninitialize(); g_mhInit = false; g_hooked = false; }
         if (g_initThread) { CloseHandle(g_initThread); g_initThread = nullptr; }
     }
     return TRUE;
