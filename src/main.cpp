@@ -1,6 +1,6 @@
-// chabar.asi - circle health/armour bars over player heads
+// chabar.asi - square health/armour bar over player heads
 // GTA SA 1.0 US + SA-MP 0.3.7-R1 / 0.3.7-R3-1
-// Style: always 10 circles. Filled = bright, empty = dark. Health 50 -> 5 bright + 5 dark.
+// Style: one row of 10 squares. Yellow = armour, red = health, dark red = lost. Lost health drains with a pale trail.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -19,11 +19,10 @@
 namespace {
 
 // ================= CONFIG (tune here) =================
-constexpr float kOuterSize  = 7.0f;   // outline circle diameter (px)
-constexpr float kInnerSize  = 5.0f;   // fill circle diameter (px)
-constexpr float kStep       = 7.0f;   // distance between circle centers (px)
+constexpr float kSquare     = 6.0f;   // fill square size (px)
+constexpr float kStep       = 8.0f;   // distance between squares (px)  -> outline = (kStep-kSquare)/2 each side
+constexpr float kOutlinePad = 1.0f;   // outline thickness around each square (px)
 constexpr float kBaseY      = 21.0f;  // bar offset below nametag point (px)
-constexpr float kArmourGap  = 9.0f;   // gap between armour bar and health bar (px)
 
 constexpr float kFadeStart  = 25.0f;  // fully visible up to here (meters)
 constexpr float kFadeEnd    = 50.0f;  // invisible from here (meters)
@@ -31,13 +30,18 @@ constexpr float kScaleNear  = 1.00f;  // size at close range
 constexpr float kScaleFar   = 0.60f;  // size at kFadeEnd
 constexpr float kScaleFrom  = 10.0f;  // meters where shrinking begins
 
-constexpr DWORD kHealthFill  = 0xB22222; // bright red
-constexpr DWORD kHealthEmpty = 0x3B0D0D; // dark red
-constexpr DWORD kArmourFill  = 0xDDDDDD; // light gray
-constexpr DWORD kArmourEmpty = 0x333333; // dark gray
+// colors (RGB)
+constexpr DWORD kHealthFill  = 0xD21414; // bright red
+constexpr DWORD kEmptyFill   = 0x4A0A0A; // dark red (lost health)
+constexpr DWORD kArmourFill  = 0xF2B705; // yellow/orange (armour)
+constexpr DWORD kTrailFill   = 0xFFE9C8; // pale "just lost" trail
 constexpr DWORD kOutline     = 0x000000;
 
-constexpr int kSegments = 14; // circle smoothness (small circles: 14 is plenty)
+// drain animation
+constexpr float kTrailHold   = 0.35f; // seconds the trail stays before draining
+constexpr float kTrailSpeed  = 5.0f;  // drain speed (higher = faster)
+constexpr float kTrailMinHps = 12.0f; // minimum drain speed (hp per second)
+constexpr float kMatchRadius = 4.0f;  // meters, to re-identify a player between frames
 // ======================================================
 
 constexpr uintptr_t kGameDevicePtr   = 0xC97C28;
@@ -46,15 +50,14 @@ constexpr DWORD kEP_R1 = 0x31DF13, kEP_R3_1 = 0xCC4D0;
 constexpr DWORD kOff_R1 = 0x689C0, kOff_R3_1 = 0x6C930;
 constexpr float kPi = 3.14159265358979323846f;
 constexpr DWORD kFVF = D3DFVF_XYZRHW | D3DFVF_DIFFUSE;
-constexpr int kCircles = 10;
+constexpr int kSquares = 10;
 
 struct Vec3 { float x, y, z; };
 struct TLVertex { float x, y, z, rhw; D3DCOLOR color; };
 using CalcScreenCoors_t = bool(__cdecl*)(const Vec3*, Vec3*, float*, float*, bool, bool);
 
-std::array<float, kSegments + 1> g_cos{}, g_sin{};
-// 2 bars * 10 circles * 2 layers * segments * 3 verts
-std::array<TLVertex, 2 * kCircles * 2 * kSegments * 3> g_buf{};
+// 10 squares * 6 rects * 6 verts
+std::array<TLVertex, kSquares * 6 * 6> g_buf{};
 size_t g_n = 0;
 HMODULE g_self = nullptr;
 HANDLE g_initThread = nullptr;
@@ -74,28 +77,84 @@ void Log(const char* fmt, ...) {
 
 IDirect3DDevice9* GetDevice() { return *reinterpret_cast<IDirect3DDevice9**>(kGameDevicePtr); }
 
-void PushCircle(float cx, float cy, float diameter, D3DCOLOR c) {
-    if (g_n + kSegments * 3 > g_buf.size()) return;
-    const float r = diameter * 0.5f;
-    for (int i = 0; i < kSegments; ++i) {
-        g_buf[g_n++] = {cx, cy, 0.0f, 1.0f, c};
-        g_buf[g_n++] = {cx + g_cos[i] * r, cy + g_sin[i] * r, 0.0f, 1.0f, c};
-        g_buf[g_n++] = {cx + g_cos[i + 1] * r, cy + g_sin[i + 1] * r, 0.0f, 1.0f, c};
+void PushRect(float x0, float y0, float x1, float y1, D3DCOLOR c) {
+    if (g_n + 6 > g_buf.size() || x1 <= x0) return;
+    x0 -= 0.5f; x1 -= 0.5f; y0 -= 0.5f; y1 -= 0.5f; // D3D9 pixel center
+    g_buf[g_n++] = {x0, y0, 0, 1, c}; g_buf[g_n++] = {x1, y0, 0, 1, c}; g_buf[g_n++] = {x0, y1, 0, 1, c};
+    g_buf[g_n++] = {x1, y0, 0, 1, c}; g_buf[g_n++] = {x1, y1, 0, 1, c}; g_buf[g_n++] = {x0, y1, 0, 1, c};
+}
+
+inline float Clamp01(float v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+inline DWORD WithA(DWORD a, DWORD rgb) { return (a << 24) | rgb; }
+
+// One row of 10 squares. Layers (bottom -> top):
+// dark empty, pale health trail, red health, pale armour trail, yellow armour.
+void PushBar(float cx, float y, float hp, float hpShown, float ar, float arShown, DWORD alpha, float s) {
+    const float step = kStep * s, sq = kSquare * s, pad = kOutlinePad * s;
+    const float startX = std::floor(cx - step * kSquares * 0.5f);
+    const float top = std::floor(y);
+    const DWORD trailA = (alpha * 217u) / 255u;
+    for (int i = 0; i < kSquares; ++i) {
+        const float x0 = std::floor(startX + step * i + (step - sq) * 0.5f);
+        const float x1 = x0 + std::floor(sq);
+        const float y0 = top, y1 = top + std::floor(sq);
+        PushRect(x0 - pad, y0 - pad, x1 + pad, y1 + pad, WithA(alpha, kOutline));
+        PushRect(x0, y0, x1, y1, WithA(alpha, kEmptyFill));
+        const float w = x1 - x0;
+        PushRect(x0, y0, x0 + std::floor(w * Clamp01(hpShown / 10.0f - i)), y1, WithA(trailA, kTrailFill));
+        PushRect(x0, y0, x0 + std::floor(w * Clamp01(hp / 10.0f - i)), y1, WithA(alpha, kHealthFill));
+        PushRect(x0, y0, x0 + std::floor(w * Clamp01(arShown / 10.0f - i)), y1, WithA(trailA, kTrailFill));
+        PushRect(x0, y0, x0 + std::floor(w * Clamp01(ar / 10.0f - i)), y1, WithA(alpha, kArmourFill));
     }
 }
 
-// Always 10 circles. filled = ceil(amount/10).
-void PushBar(float x, float y, float amount, D3DCOLOR fill, D3DCOLOR empty, D3DCOLOR outline, float s) {
-    amount = std::max(0.0f, std::min(amount, 100.0f));
-    const int filled = static_cast<int>(std::ceil(amount / 10.0f));
-    const float step = kStep * s;
-    float cx = std::floor(x - (step * kCircles) * 0.5f + step * 0.5f) + 0.5f;
-    const float cy = std::floor(y) + 0.5f;
-    for (int i = 0; i < kCircles; ++i) {
-        PushCircle(cx, cy, kOuterSize * s, outline);
-        PushCircle(cx, cy, kInnerSize * s, i < filled ? fill : empty);
-        cx += step;
+// ---- per-player drain animation (SA-MP gives no player id, so we match by world position) ----
+struct Tracked {
+    Vec3 pos{}; float hp = 0, ar = 0, hpShown = 0, arShown = 0, holdHp = 0, holdAr = 0;
+    double lastT = 0; unsigned lastFrame = 0; bool used = false;
+};
+std::array<Tracked, 64> g_tr{};
+unsigned g_frame = 1;
+double g_lastCallT = 0;
+
+double NowSec() {
+    static LARGE_INTEGER f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return q; }();
+    LARGE_INTEGER c; QueryPerformanceCounter(&c);
+    return (double)c.QuadPart / (double)f.QuadPart;
+}
+
+void StepTrail(float cur, float& prev, float& shown, float& hold, float dt) {
+    if (cur < prev - 0.01f) { hold = kTrailHold; if (shown < prev) shown = prev; }
+    prev = cur;
+    if (cur >= shown) { shown = cur; hold = 0; return; }
+    if (hold > 0) { hold -= dt; return; }
+    float d = shown - cur;
+    float v = std::max(d * kTrailSpeed, kTrailMinHps);
+    shown = std::max(cur, shown - v * dt);
+}
+
+Tracked& GetTracked(const Vec3& p, float hp, float ar, double now) {
+    if (now - g_lastCallT > 0.0015) ++g_frame; // new frame
+    g_lastCallT = now;
+    Tracked* best = nullptr; float bd = kMatchRadius * kMatchRadius;
+    Tracked* free_ = nullptr;
+    for (auto& t : g_tr) {
+        if (!t.used || now - t.lastT > 2.0) { if (!free_) free_ = &t; continue; }
+        if (t.lastFrame == g_frame) continue;
+        float dx = t.pos.x - p.x, dy = t.pos.y - p.y, dz = t.pos.z - p.z;
+        float d = dx * dx + dy * dy + dz * dz;
+        if (d < bd) { bd = d; best = &t; }
     }
+    if (!best) {
+        if (!free_) { free_ = &g_tr[0]; for (auto& t : g_tr) if (t.lastT < free_->lastT) free_ = &t; }
+        *free_ = Tracked{}; free_->used = true; free_->hp = free_->hpShown = hp; free_->ar = free_->arShown = ar;
+        free_->lastT = now; best = free_;
+    }
+    float dt = (float)std::min(0.1, std::max(0.0, now - best->lastT));
+    best->pos = p; best->lastT = now; best->lastFrame = g_frame;
+    StepTrail(hp, best->hp, best->hpShown, best->holdHp, dt);
+    StepTrail(ar, best->ar, best->arShown, best->holdAr, dt);
+    return *best;
 }
 
 struct StateGuard {
@@ -168,16 +227,14 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
     if (FAILED(dev->GetViewport(&vp))) return;
     if (scr.x < 0 || scr.y < 0 || scr.x > (float)vp.Width || scr.y > (float)vp.Height) return;
 
-    const DWORD A = a << 24;
+    health = std::max(0.0f, std::min(health, 100.0f));
+    armour = std::max(0.0f, std::min(armour, 100.0f));
+    if (health <= 0.0f && armour <= 0.0f) return;
+
+    Tracked& tr = GetTracked(*pos, health, armour, NowSec());
+
     g_n = 0;
-    float y = scr.y + kBaseY * s;
-    if (armour > 0.0f) {
-        PushBar(scr.x, y, armour, A | kArmourFill, A | kArmourEmpty, A | kOutline, s);
-        y += kArmourGap * s;
-    }
-    if (health > 0.0f) {
-        PushBar(scr.x, y, health, A | kHealthFill, A | kHealthEmpty, A | kOutline, s);
-    }
+    PushBar(scr.x, scr.y + kBaseY * s, health, tr.hpShown, armour, tr.arShown, a, s);
     if (g_n == 0) return;
 
     StateGuard guard(dev);
@@ -186,12 +243,6 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
 
 DWORD WINAPI InitThread(LPVOID) {
     Log("chabar: init thread start");
-    for (int i = 0; i <= kSegments; ++i) {
-        const float ang = 2.0f * kPi * (float)i / (float)kSegments;
-        g_cos[i] = std::cos(ang);
-        g_sin[i] = std::sin(ang);
-    }
-
     HMODULE samp = nullptr;
     while (InterlockedCompareExchange(&g_running, 1, 1)) {
         samp = GetModuleHandleA("samp.dll");
