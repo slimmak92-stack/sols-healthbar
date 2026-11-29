@@ -1,6 +1,6 @@
-// chabar.asi - square health/armour bar over player heads
+// chabar.asi - circle health/armour bar over player heads
 // GTA SA 1.0 US + SA-MP 0.3.7-R1 / 0.3.7-R3-1
-// Style: one row of 10 squares. Yellow = armour, red = health, dark red = lost. Lost health drains with a pale trail.
+// Style: one row of 10 small circles. Yellow = armour, red = health, dark red = lost. Lost health drains with a pale trail.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -19,9 +19,9 @@
 namespace {
 
 // ================= CONFIG (tune here) =================
-constexpr float kSquare     = 6.0f;   // fill square size (px)
-constexpr float kStep       = 8.0f;   // distance between squares (px)  -> outline = (kStep-kSquare)/2 each side
-constexpr float kOutlinePad = 1.0f;   // outline thickness around each square (px)
+constexpr float kDotOuter   = 6.0f;   // black outline circle diameter (px)
+constexpr float kDotInner   = 4.0f;   // colored circle diameter (px)
+constexpr float kStep       = 6.0f;   // distance between circle centers (px)
 constexpr float kBaseY      = 21.0f;  // bar offset below nametag point (px)
 
 constexpr float kFadeStart  = 25.0f;  // fully visible up to here (meters)
@@ -48,16 +48,19 @@ constexpr uintptr_t kGameDevicePtr   = 0xC97C28;
 constexpr uintptr_t kCalcScreenCoors = 0x70CE30;
 constexpr DWORD kEP_R1 = 0x31DF13, kEP_R3_1 = 0xCC4D0;
 constexpr DWORD kOff_R1 = 0x689C0, kOff_R3_1 = 0x6C930;
-constexpr float kPi = 3.14159265358979323846f;
 constexpr DWORD kFVF = D3DFVF_XYZRHW | D3DFVF_DIFFUSE;
 constexpr int kSquares = 10;
+constexpr int kSeg = 12; // circle smoothness (tiny circles, 12 is plenty)
+constexpr float kPi = 3.14159265358979323846f;
 
 struct Vec3 { float x, y, z; };
 struct TLVertex { float x, y, z, rhw; D3DCOLOR color; };
 using CalcScreenCoors_t = bool(__cdecl*)(const Vec3*, Vec3*, float*, float*, bool, bool);
 
-// 10 squares * 6 rects * 6 verts
-std::array<TLVertex, kSquares * 6 * 6> g_buf{};
+// 10 circles * 6 layers * kSeg triangles * 3 verts
+std::array<TLVertex, kSquares * 6 * kSeg * 3> g_buf{};
+struct Tab { float c[kSeg + 1], s[kSeg + 1]; Tab() { for (int i = 0; i <= kSeg; ++i) { c[i] = std::cos(2.0f * kPi * i / kSeg); s[i] = std::sin(2.0f * kPi * i / kSeg); } } };
+const Tab g_tab;
 size_t g_n = 0;
 HMODULE g_self = nullptr;
 HANDLE g_initThread = nullptr;
@@ -77,34 +80,41 @@ void Log(const char* fmt, ...) {
 
 IDirect3DDevice9* GetDevice() { return *reinterpret_cast<IDirect3DDevice9**>(kGameDevicePtr); }
 
-void PushRect(float x0, float y0, float x1, float y1, D3DCOLOR c) {
-    if (g_n + 6 > g_buf.size() || x1 <= x0) return;
-    x0 -= 0.5f; x1 -= 0.5f; y0 -= 0.5f; y1 -= 0.5f; // D3D9 pixel center
-    g_buf[g_n++] = {x0, y0, 0, 1, c}; g_buf[g_n++] = {x1, y0, 0, 1, c}; g_buf[g_n++] = {x0, y1, 0, 1, c};
-    g_buf[g_n++] = {x1, y0, 0, 1, c}; g_buf[g_n++] = {x1, y1, 0, 1, c}; g_buf[g_n++] = {x0, y1, 0, 1, c};
+// Filled circle (triangle fan as triangle list). Everything right of clipX is cut off (for partial fill).
+void PushCircle(float cx, float cy, float diameter, D3DCOLOR c, float clipX) {
+    if (g_n + kSeg * 3 > g_buf.size()) return;
+    const float r = diameter * 0.5f;
+    const float ccx = std::min(cx, clipX);
+    for (int i = 0; i < kSeg; ++i) {
+        g_buf[g_n++] = {ccx, cy, 0, 1, c};
+        g_buf[g_n++] = {std::min(cx + g_tab.c[i] * r, clipX), cy + g_tab.s[i] * r, 0, 1, c};
+        g_buf[g_n++] = {std::min(cx + g_tab.c[i + 1] * r, clipX), cy + g_tab.s[i + 1] * r, 0, 1, c};
+    }
 }
 
 inline float Clamp01(float v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
 inline DWORD WithA(DWORD a, DWORD rgb) { return (a << 24) | rgb; }
 
-// One row of 10 squares. Layers (bottom -> top):
-// dark empty, pale health trail, red health, pale armour trail, yellow armour.
-void PushBar(float cx, float y, float hp, float hpShown, float ar, float arShown, DWORD alpha, float s) {
-    const float step = kStep * s, sq = kSquare * s, pad = kOutlinePad * s;
-    const float startX = std::floor(cx - step * kSquares * 0.5f);
-    const float top = std::floor(y);
+// One row of 10 circles. Layers (bottom -> top):
+// black outline, dark empty, pale health trail, red health, pale armour trail, yellow armour.
+void PushBar(float cx0, float y, float hp, float hpShown, float ar, float arShown, DWORD alpha, float s) {
+    const float step = kStep * s, outer = kDotOuter * s, inner = kDotInner * s;
+    const float startX = std::floor(cx0 - step * kSquares * 0.5f + step * 0.5f);
+    const float cy = std::floor(y);
     const DWORD trailA = (alpha * 217u) / 255u;
     for (int i = 0; i < kSquares; ++i) {
-        const float x0 = std::floor(startX + step * i + (step - sq) * 0.5f);
-        const float x1 = x0 + std::floor(sq);
-        const float y0 = top, y1 = top + std::floor(sq);
-        PushRect(x0 - pad, y0 - pad, x1 + pad, y1 + pad, WithA(alpha, kOutline));
-        PushRect(x0, y0, x1, y1, WithA(alpha, kEmptyFill));
-        const float w = x1 - x0;
-        PushRect(x0, y0, x0 + std::floor(w * Clamp01(hpShown / 10.0f - i)), y1, WithA(trailA, kTrailFill));
-        PushRect(x0, y0, x0 + std::floor(w * Clamp01(hp / 10.0f - i)), y1, WithA(alpha, kHealthFill));
-        PushRect(x0, y0, x0 + std::floor(w * Clamp01(arShown / 10.0f - i)), y1, WithA(trailA, kTrailFill));
-        PushRect(x0, y0, x0 + std::floor(w * Clamp01(ar / 10.0f - i)), y1, WithA(alpha, kArmourFill));
+        const float cx = startX + std::floor(step * i);
+        const float left = cx - inner * 0.5f;
+        auto layer = [&](float amount, DWORD a, DWORD rgb) {
+            const float f = Clamp01(amount / 10.0f - i);
+            if (f > 0.0f) PushCircle(cx, cy, inner, WithA(a, rgb), left + inner * f);
+        };
+        PushCircle(cx, cy, outer, WithA(alpha, kOutline), 1e9f);
+        PushCircle(cx, cy, inner, WithA(alpha, kEmptyFill), 1e9f);
+        layer(hpShown, trailA, kTrailFill);
+        layer(hp, alpha, kHealthFill);
+        layer(arShown, trailA, kTrailFill);
+        layer(ar, alpha, kArmourFill);
     }
 }
 
