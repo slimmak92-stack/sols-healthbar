@@ -17,6 +17,11 @@
 #include <wingdi.h>
 #include <cstring>
 
+#include "EarlyPatches.h"
+#include "FpsFixes.h"
+#include "SampDamageFix.h"
+#include "TypingBubble.h"
+
 namespace {
 
 // ================= CONFIG (tune here) =================
@@ -52,6 +57,13 @@ constexpr bool kHideHealthbarsOnDialog = false;
 // /fontsize -3 = 6 px smaller (SA-MP does fontsize*2). Do NOT also type /fontsize -3.
 constexpr bool kShrinkNametagFont = true;
 constexpr int  kNametagFontShrink = 6;
+
+// typing bubble (TypingBubble.h bitmap drawn above a player's nametag)
+constexpr float kBubbleScale    = 1.6f;  // bitmap size multiplier (15px * this)
+constexpr float kBubbleY        = 34.0f; // px ABOVE the nametag point (raise if it overlaps the name)
+constexpr float kBubbleBob      = 1.5f;  // up/down wobble (px), 0 = still
+constexpr float kBubbleHoldSec  = 0.6f;  // stays visible this long after the last "typing" mark
+constexpr bool  kBubbleDebugAll = false; // true = draw above EVERY player, to test the look
 // ======================================================
 
 constexpr uintptr_t kGameDevicePtr   = 0xC97C28;
@@ -96,6 +108,8 @@ void Log(const char* fmt, ...) {
     fputc('\n', f); fclose(f);
 }
 
+void LogLine(const char* line) { Log("%s", line); }
+
 IDirect3DDevice9* GetDevice() { return *reinterpret_cast<IDirect3DDevice9**>(kGameDevicePtr); }
 
 bool IsSampDialogOpen() {
@@ -124,6 +138,95 @@ void SyncDialogCursorState(bool dialogOpen) {
     } else if (g_dialogCursorShown) {
         g_dialogCursorShown = false;
     }
+}
+
+// ---- typing bubble ----
+struct TypingMark { Vec3 pos{}; double until = 0; };
+std::array<TypingMark, 32> g_typing{};
+
+// Other mods/ASIs can call this (GetProcAddress "Chabar_MarkTyping") every ~0.2s
+// with the world position of a player who is typing.
+double NowSec();
+void MarkTyping(float x, float y, float z) {
+    const double now = NowSec();
+    TypingMark* slot = &g_typing[0];
+    for (auto& m : g_typing) {
+        const float dx = m.pos.x - x, dy = m.pos.y - y, dz = m.pos.z - z;
+        if (m.until > now && dx * dx + dy * dy + dz * dz < kMatchRadius * kMatchRadius) { slot = &m; break; }
+        if (m.until < slot->until) slot = &m;
+    }
+    slot->pos = {x, y, z};
+    slot->until = now + kBubbleHoldSec;
+}
+
+bool IsTypingAt(const Vec3& p, double now) {
+    for (const auto& m : g_typing) {
+        if (m.until <= now) continue;
+        const float dx = m.pos.x - p.x, dy = m.pos.y - p.y, dz = m.pos.z - p.z;
+        if (dx * dx + dy * dy + dz * dz < kMatchRadius * kMatchRadius) return true;
+    }
+    return false;
+}
+
+struct TLVertexT { float x, y, z, rhw; D3DCOLOR color; float u, v; };
+IDirect3DTexture9* g_bubbleTex = nullptr;
+IDirect3DDevice9* g_bubbleDev = nullptr;
+
+IDirect3DTexture9* GetBubbleTex(IDirect3DDevice9* dev) {
+    if (g_bubbleTex && g_bubbleDev == dev) return g_bubbleTex;
+    g_bubbleTex = nullptr; // old device's texture is gone with it
+    IDirect3DTexture9* t = nullptr;
+    if (FAILED(dev->CreateTexture(kBubbleW, kBubbleH, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &t, nullptr)) || !t) return nullptr;
+    D3DLOCKED_RECT lr{};
+    if (FAILED(t->LockRect(0, &lr, nullptr, 0))) { t->Release(); return nullptr; }
+    for (int y = 0; y < kBubbleH; ++y) {
+        auto* row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(lr.pBits) + y * lr.Pitch);
+        for (int x = 0; x < kBubbleW; ++x) row[x] = (DWORD(kBubbleAlpha[y * kBubbleW + x]) << 24) | 0xFFFFFF;
+    }
+    t->UnlockRect(0);
+    g_bubbleTex = t; g_bubbleDev = dev;
+    return t;
+}
+
+// Call while StateGuard is alive (it already set up alpha blending / no z / no cull).
+void DrawBubble(IDirect3DDevice9* dev, float cx, float bottomY, DWORD alpha, float s, double now) {
+    IDirect3DTexture9* tex = GetBubbleTex(dev);
+    if (!tex) return;
+    const float size = kBubbleW * kBubbleScale * s;
+    const float bob = kBubbleBob * std::sin((float)now * 4.0f);
+    const float x0 = std::floor(cx - size * 0.5f) - 0.5f, y0 = std::floor(bottomY - size + bob) - 0.5f;
+
+    DWORD a2 = 0, minF = 0, magF = 0;
+    dev->GetTextureStageState(0, D3DTSS_ALPHAARG2, &a2);
+    dev->GetSamplerState(0, D3DSAMP_MINFILTER, &minF);
+    dev->GetSamplerState(0, D3DSAMP_MAGFILTER, &magF);
+
+    dev->SetTexture(0, tex);
+    dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+    dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+    dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
+    dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+    dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+    dev->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+
+    auto quad = [&](float ox, float oy, DWORD col) {
+        const TLVertexT v[4] = {
+            {x0 + ox,        y0 + oy,        0, 1, col, 0, 0},
+            {x0 + ox + size, y0 + oy,        0, 1, col, 1, 0},
+            {x0 + ox,        y0 + oy + size, 0, 1, col, 0, 1},
+            {x0 + ox + size, y0 + oy + size, 0, 1, col, 1, 1},
+        };
+        dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof(TLVertexT));
+    };
+    quad(1.0f, 1.0f, D3DCOLOR_ARGB((alpha * 110u) / 255u, 0, 0, 0)); // soft shadow
+    quad(0.0f, 0.0f, D3DCOLOR_ARGB(alpha, 255, 255, 255));
+
+    dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, a2);
+    dev->SetSamplerState(0, D3DSAMP_MINFILTER, minF);
+    dev->SetSamplerState(0, D3DSAMP_MAGFILTER, magF);
+    dev->SetTexture(0, nullptr);
+    // StateGuard's destructor restores texture, FVF and the other stage states.
 }
 
 void PushCircle(float cx, float cy, float diameter, D3DCOLOR c, float clipX) {
@@ -293,6 +396,10 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
 
     StateGuard guard(dev);
     dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(g_n / 3), g_buf.data(), sizeof(TLVertex));
+
+    const double now = NowSec();
+    if (kBubbleDebugAll || IsTypingAt(*pos, now))
+        DrawBubble(dev, scr.x, scr.y - kBubbleY * s, a, s, now);
 }
 
 constexpr DWORD kOff_FontHeight_R1 = 0xB3C60;
@@ -327,6 +434,8 @@ DWORD WINAPI InitThread(LPVOID) {
     if (MH_Initialize() != MH_OK) { Log("chabar: MH_Initialize failed"); return 0; }
     g_mhInit = true;
 
+    earlypatches::Run(&LogLine);
+
     HMODULE samp = nullptr;
     while (InterlockedCompareExchange(&g_running, 1, 1)) {
         samp = GetModuleHandleA("samp.dll");
@@ -349,6 +458,13 @@ DWORD WINAPI InitThread(LPVOID) {
 
     if (ep == kEP_R1) HookFontHeight(base);
 
+    // Fixes for the game and samp.dll's ComputeDamageResponse hook (R1 addresses).
+    for (int i = 0; i < 50 && InterlockedCompareExchange(&g_running, 1, 1); ++i) {
+        if (fpsfixes::Install(&LogLine)) break;
+        Sleep(100);
+    }
+    if (ep == kEP_R1) sampdamagefix::Install(&LogLine);
+
     while (InterlockedCompareExchange(&g_running, 1, 1) && !GetDevice()) Sleep(100);
     Sleep(1000);
 
@@ -362,6 +478,9 @@ DWORD WINAPI InitThread(LPVOID) {
 }
 
 } // namespace
+
+// Exported so another ASI/CLEO plugin can feed typing positions (GetProcAddress "Chabar_MarkTyping").
+extern "C" __declspec(dllexport) void __stdcall Chabar_MarkTyping(float x, float y, float z) { MarkTyping(x, y, z); }
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {

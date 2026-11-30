@@ -13,3 +13,18 @@ Optimized C++ `.asi` port of `chabar.lua` for GTA San Andreas / SA-MP (`0.3.7-R1
 cmake -B build -A Win32
 cmake --build build --config Release
 ```
+
+## Extra modules (src/)
+- `EarlyPatches` – pool/cache enlargements, video-mode fix, load guards (run first in the init thread)
+- `FpsFixes` – frame-rate dependent fixes (doors, swimming, siren/horn, etc.)
+- `SampDamageFix` – keeps EBX in samp's ComputeDamageResponse hook (R1)
+- `spike_abi.h` – `SafeRead` / `SafeCopy` helpers
+- `TypingBubble.h` – 15x15 alpha bitmap for a typing bubble (data only, not drawn yet)
+
+These need **plugin-sdk** (DK22Pac) built for GTA SA 1.0 US. Pass its folder with
+`-DPLUGIN_SDK_DIR=...` or the `PLUGIN_SDK_DIR` env var, and put `plugin.lib` in `<PLUGIN_SDK_DIR>/output/lib/`.
+
+## Typing bubble
+`TypingBubble.h` is drawn above a player's nametag by `main.cpp` while that player is marked as typing.
+Marks come from the exported `Chabar_MarkTyping(x, y, z)` (call it about every 0.2s per typing player; a mark lasts `kBubbleHoldSec`).
+Set `kBubbleDebugAll = true` to preview the bubble above every player.
