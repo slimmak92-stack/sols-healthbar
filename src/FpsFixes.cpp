@@ -14,6 +14,10 @@
 #include <vector>
 
 namespace fpsfixes {
+
+char g_skip[128] = "";      // comma list of site groups NOT to patch (from chabar.ini)
+bool g_disableSiren = false;
+
 namespace {
 
 void (*g_sink)(const char*) = nullptr;
@@ -281,6 +285,7 @@ bool ReadCode(uintptr_t at, void* out, size_t n) {
 
 void InstallSiren() {
     if (g_sirenHook) return;
+    if (g_disableSiren) { Logf("fps fixes: siren hook disabled by chabar.ini"); return; }
     uint8_t head[sizeof kSirenHead + 4] = {};
     if (!ReadCode(kFnSirenAndHorn, head, sizeof head) || std::memcmp(head, kSirenHead, sizeof kSirenHead) != 0) {
         Logf("fps fixes: CVehicle::ProcessSirenAndHorn is not the 1.0 US code -- siren left to the game");
@@ -426,6 +431,7 @@ bool Install(void (*sink)(const char* line)) {
         [&] {
             for (auto& s : g_sites) {
                 if (s.done) continue;
+                if (g_skip[0] && std::strstr(g_skip, s.group)) { s.done = true; s.mine = false; continue; }
                 bool inside = false;
                 for (const auto ip : ips) inside |= ip > s.at && ip < s.at + s.len;
                 if (inside) { pending = true; continue; }

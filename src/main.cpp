@@ -21,6 +21,7 @@
 #include "FpsFixes.h"
 #include "SampDamageFix.h"
 #include "TypingBubble.h"
+#include "spike_abi.h"
 
 namespace {
 
@@ -109,6 +110,45 @@ void Log(const char* fmt, ...) {
 }
 
 void LogLine(const char* line) { Log("%s", line); }
+
+struct Modules { bool early = true, fps = true, damage = true; } g_mod;
+
+void LoadIni() {
+    char path[MAX_PATH];
+    if (!GetModuleFileNameA(g_self, path, MAX_PATH)) return;
+    char* dot = strrchr(path, '.');
+    if (dot) strcpy_s(dot, path + MAX_PATH - dot, ".ini");
+    g_mod.early  = GetPrivateProfileIntA("modules", "EarlyPatches", 1, path) != 0;
+    g_mod.fps    = GetPrivateProfileIntA("modules", "FpsFixes", 1, path) != 0;
+    g_mod.damage = GetPrivateProfileIntA("modules", "SampDamageFix", 1, path) != 0;
+    fpsfixes::g_disableSiren = GetPrivateProfileIntA("fpsfixes", "DisableSiren", 0, path) != 0;
+    GetPrivateProfileStringA("fpsfixes", "SkipGroups", "", fpsfixes::g_skip, sizeof fpsfixes::g_skip, path);
+    Log("chabar: ini early=%d fps=%d damage=%d siren-off=%d skip='%s'", g_mod.early, g_mod.fps, g_mod.damage,
+        (int)fpsfixes::g_disableSiren, fpsfixes::g_skip);
+}
+
+LONG CALLBACK CrashLog(PEXCEPTION_POINTERS p) {
+    static volatile LONG n = 0;
+    const DWORD c = p->ExceptionRecord->ExceptionCode;
+    if (c != EXCEPTION_ACCESS_VIOLATION && c != EXCEPTION_ILLEGAL_INSTRUCTION && c != EXCEPTION_PRIV_INSTRUCTION
+        && c != EXCEPTION_STACK_OVERFLOW && c != EXCEPTION_INT_DIVIDE_BY_ZERO) return EXCEPTION_CONTINUE_SEARCH;
+    if (InterlockedIncrement(&n) > 30) return EXCEPTION_CONTINUE_SEARCH;
+    const CONTEXT* x = p->ContextRecord;
+    const uintptr_t eip = x->Eip;
+    HMODULE mod = nullptr; char name[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(eip), &mod) && mod) GetModuleFileNameA(mod, name, MAX_PATH);
+    const char* base = strrchr(name, '\\'); base = base ? base + 1 : name;
+    uintptr_t ret[3] = {};
+    for (int i = 0; i < 3; ++i) SafeRead(reinterpret_cast<const void*>(x->Esp + i * 4), ret[i]);
+    Log("CRASHLOG: code %08X eip=%08X (%s+0x%X) access-addr=%08X", c, (unsigned)eip, base, (unsigned)(eip - (uintptr_t)mod),
+        p->ExceptionRecord->NumberParameters > 1 ? (unsigned)p->ExceptionRecord->ExceptionInformation[1] : 0u);
+    Log("CRASHLOG: eax=%08X ebx=%08X ecx=%08X edx=%08X esi=%08X edi=%08X ebp=%08X esp=%08X",
+        (unsigned)x->Eax, (unsigned)x->Ebx, (unsigned)x->Ecx, (unsigned)x->Edx, (unsigned)x->Esi, (unsigned)x->Edi,
+        (unsigned)x->Ebp, (unsigned)x->Esp);
+    Log("CRASHLOG: stack top %08X %08X %08X", (unsigned)ret[0], (unsigned)ret[1], (unsigned)ret[2]);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 
 IDirect3DDevice9* GetDevice() { return *reinterpret_cast<IDirect3DDevice9**>(kGameDevicePtr); }
 
@@ -431,10 +471,12 @@ bool HookFontHeight(uintptr_t base) {
 
 DWORD WINAPI InitThread(LPVOID) {
     Log("chabar: init thread start");
+    LoadIni();
+    AddVectoredExceptionHandler(1, CrashLog);
     if (MH_Initialize() != MH_OK) { Log("chabar: MH_Initialize failed"); return 0; }
     g_mhInit = true;
 
-    earlypatches::Run(&LogLine);
+    if (g_mod.early) earlypatches::Run(&LogLine);
 
     HMODULE samp = nullptr;
     while (InterlockedCompareExchange(&g_running, 1, 1)) {
@@ -459,11 +501,11 @@ DWORD WINAPI InitThread(LPVOID) {
     if (ep == kEP_R1) HookFontHeight(base);
 
     // Fixes for the game and samp.dll's ComputeDamageResponse hook (R1 addresses).
-    for (int i = 0; i < 50 && InterlockedCompareExchange(&g_running, 1, 1); ++i) {
+    for (int i = 0; g_mod.fps && i < 50 && InterlockedCompareExchange(&g_running, 1, 1); ++i) {
         if (fpsfixes::Install(&LogLine)) break;
         Sleep(100);
     }
-    if (ep == kEP_R1) sampdamagefix::Install(&LogLine);
+    if (g_mod.damage && ep == kEP_R1) sampdamagefix::Install(&LogLine);
 
     while (InterlockedCompareExchange(&g_running, 1, 1) && !GetDevice()) Sleep(100);
     Sleep(1000);

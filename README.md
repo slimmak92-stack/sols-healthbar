@@ -27,3 +27,15 @@ No plugin-sdk needed: `gta_min.h` holds the few GTA SA 1.0 US structs/addresses 
 `TypingBubble.h` is drawn above a player's nametag by `main.cpp` while that player is marked as typing.
 Marks come from the exported `Chabar_MarkTyping(x, y, z)` (call it about every 0.2s per typing player; a mark lasts `kBubbleHoldSec`).
 Set `kBubbleDebugAll = true` to preview the bubble above every player.
+
+## chabar.ini (next to chabar.asi, optional)
+```ini
+[modules]
+EarlyPatches=1
+FpsFixes=1
+SampDamageFix=1
+[fpsfixes]
+DisableSiren=0
+SkipGroups=          ; e.g. doors,coasting,turn damping,rail wheels,burnout,buoyancy,heli rotor,ped push,swimming,swim splashes
+```
+Crashes are written to `chabar.log` as `CRASHLOG:` lines (address, module+offset, registers).
