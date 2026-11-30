@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "spike_abi.h"
+#include "gta_min.h"
 
 namespace earlypatches {
 namespace {

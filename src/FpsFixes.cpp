@@ -3,6 +3,7 @@
 #include "FpsFixes.h"
 
 #include "gta_min.h"
+#include "spike_abi.h"
 
 #include <windows.h>
 #include <cmath>

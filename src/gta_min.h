@@ -21,3 +21,9 @@ struct CPad {
     static CPad* GetPad(int i) { return reinterpret_cast<CPad*>(0xB73458 + i * 0x134); }
     bool GetHorn() const { return NewState[18] != 0; }
 };
+
+// RenderWare bits used by EarlyPatches (GTA SA 1.0 US)
+struct RwTexDictionary;
+inline RwTexDictionary* RwTexDictionaryCreate() {
+    return reinterpret_cast<RwTexDictionary*(__cdecl*)()>(0x7F3600)();
+}
