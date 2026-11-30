@@ -111,6 +111,7 @@ void Log(const char* fmt, ...) {
 
 void LogLine(const char* line) { Log("%s", line); }
 
+bool g_bubbleAll = false;
 struct Modules { bool early = true, fps = true, damage = true; } g_mod;
 
 void LoadIni() {
@@ -121,6 +122,7 @@ void LoadIni() {
     g_mod.early  = GetPrivateProfileIntA("modules", "EarlyPatches", 1, path) != 0;
     g_mod.fps    = GetPrivateProfileIntA("modules", "FpsFixes", 1, path) != 0;
     g_mod.damage = GetPrivateProfileIntA("modules", "SampDamageFix", 1, path) != 0;
+    g_bubbleAll = GetPrivateProfileIntA("bubble", "ShowAll", kBubbleDebugAll ? 1 : 0, path) != 0;
     fpsfixes::g_disableSiren = GetPrivateProfileIntA("fpsfixes", "DisableSiren", 0, path) != 0;
     GetPrivateProfileStringA("fpsfixes", "SkipGroups", "", fpsfixes::g_skip, sizeof fpsfixes::g_skip, path);
     Log("chabar: ini early=%d fps=%d damage=%d siren-off=%d skip='%s'", g_mod.early, g_mod.fps, g_mod.damage,
@@ -231,6 +233,8 @@ IDirect3DTexture9* GetBubbleTex(IDirect3DDevice9* dev) {
 // Call while StateGuard is alive (it already set up alpha blending / no z / no cull).
 void DrawBubble(IDirect3DDevice9* dev, float cx, float bottomY, DWORD alpha, float s, double now) {
     IDirect3DTexture9* tex = GetBubbleTex(dev);
+    static bool s_logged = false;
+    if (!s_logged) { s_logged = true; Log("chabar: typing bubble first draw (texture %s)", tex ? "ok" : "FAILED"); }
     if (!tex) return;
     const float size = kBubbleW * kBubbleScale * s;
     const float bob = kBubbleBob * std::sin((float)now * 4.0f);
@@ -438,7 +442,7 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
     dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(g_n / 3), g_buf.data(), sizeof(TLVertex));
 
     const double now = NowSec();
-    if (kBubbleDebugAll || IsTypingAt(*pos, now))
+    if (g_bubbleAll || IsTypingAt(*pos, now))
         DrawBubble(dev, scr.x, scr.y - kBubbleY * s, a, s, now);
 }
 

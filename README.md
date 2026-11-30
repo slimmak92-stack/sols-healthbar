@@ -39,3 +39,5 @@ DisableSiren=0
 SkipGroups=          ; e.g. doors,coasting,turn damping,rail wheels,burnout,buoyancy,heli rotor,ped push,swimming,swim splashes
 ```
 Crashes are written to `chabar.log` as `CRASHLOG:` lines (address, module+offset, registers).
+
+Test the bubble drawing without any typing source: put `[bubble]` / `ShowAll=1` in chabar.ini (draws it above every player).
