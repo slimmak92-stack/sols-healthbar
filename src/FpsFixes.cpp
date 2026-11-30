@@ -422,7 +422,7 @@ bool Install(void (*sink)(const char* line)) {
     std::vector<uintptr_t> ips;
     ips.reserve(512);
     bool pending = false;
-    safetyhook::execute_while_frozen(
+    spike::execute_while_frozen(
         [&] {
             for (auto& s : g_sites) {
                 if (s.done) continue;
@@ -436,7 +436,7 @@ bool Install(void (*sink)(const char* line)) {
                 s.done = true;
             }
         },
-        [&](safetyhook::ThreadId, safetyhook::ThreadHandle, safetyhook::ThreadContext ctx) {
+        [&](spike::ThreadId, spike::ThreadHandle, spike::ThreadContext ctx) {
             if (ips.size() < ips.capacity()) ips.push_back(static_cast<uintptr_t>(static_cast<CONTEXT*>(ctx)->Eip));
             else pending = true;
         });
