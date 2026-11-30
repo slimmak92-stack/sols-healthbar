@@ -2,11 +2,7 @@
 // github.com/GTAmodding/FramerateVigilante).
 #include "FpsFixes.h"
 
-#include <plugin.h>
-#include "CPad.h"
-#include "CVehicle.h"
-#include "CTimer.h"
-#include "common.h"
+#include "gta_min.h"
 
 #include <windows.h>
 #include <cmath>

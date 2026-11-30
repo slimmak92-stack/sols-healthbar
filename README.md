@@ -21,8 +21,7 @@ cmake --build build --config Release
 - `spike_abi.h` – `SafeRead` / `SafeCopy` helpers
 - `TypingBubble.h` – 15x15 alpha bitmap for a typing bubble (data only, not drawn yet)
 
-These need **plugin-sdk** (DK22Pac) built for GTA SA 1.0 US. Pass its folder with
-`-DPLUGIN_SDK_DIR=...` or the `PLUGIN_SDK_DIR` env var, and put `plugin.lib` in `<PLUGIN_SDK_DIR>/output/lib/`.
+No plugin-sdk needed: `gta_min.h` holds the few GTA SA 1.0 US structs/addresses they use. SafetyHook is fetched by CMake.
 
 ## Typing bubble
 `TypingBubble.h` is drawn above a player's nametag by `main.cpp` while that player is marked as typing.

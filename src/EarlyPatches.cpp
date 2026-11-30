@@ -1,7 +1,5 @@
 #include "EarlyPatches.h"
 
-#include <plugin.h>
-
 #include <windows.h>
 #include <cstdarg>
 #include <cstdint>

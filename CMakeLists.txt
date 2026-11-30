@@ -1,7 +1,7 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.21)
 project(chabar_asi LANGUAGES CXX C)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include(FetchContent)
@@ -17,15 +17,6 @@ FetchContent_Declare(
     GIT_TAG        v0.6.4
 )
 FetchContent_MakeAvailable(minhook safetyhook)
-
-# plugin-sdk (DK22Pac) is needed by EarlyPatches.cpp / FpsFixes.cpp (plugin.h, CPad.h, CTimer.h ...).
-# Set PLUGIN_SDK_DIR to your plugin-sdk folder (env var or -DPLUGIN_SDK_DIR=...).
-if(NOT DEFINED PLUGIN_SDK_DIR AND DEFINED ENV{PLUGIN_SDK_DIR})
-    set(PLUGIN_SDK_DIR "$ENV{PLUGIN_SDK_DIR}")
-endif()
-if(NOT PLUGIN_SDK_DIR)
-    message(FATAL_ERROR "Set PLUGIN_SDK_DIR to your plugin-sdk folder (see README).")
-endif()
 
 set(MINHOOK_SOURCES
     "${minhook_SOURCE_DIR}/src/buffer.c"
@@ -46,15 +37,10 @@ target_include_directories(chabar PRIVATE
     "${minhook_SOURCE_DIR}/include"
     "${minhook_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${PLUGIN_SDK_DIR}/plugin_sa"
-    "${PLUGIN_SDK_DIR}/plugin_sa/game_sa"
-    "${PLUGIN_SDK_DIR}/shared"
-    "${PLUGIN_SDK_DIR}/shared/game"
 )
-target_compile_definitions(chabar PRIVATE GTASA _GTA_SA_ PLUGIN_SGV_10US _CRT_SECURE_NO_WARNINGS)
+target_compile_definitions(chabar PRIVATE _CRT_SECURE_NO_WARNINGS)
 
-target_link_libraries(chabar PRIVATE d3d9 safetyhook
-    "${PLUGIN_SDK_DIR}/output/lib/plugin.lib")
+target_link_libraries(chabar PRIVATE d3d9 safetyhook)
 
 set_target_properties(chabar PROPERTIES
     OUTPUT_NAME "chabar"
