@@ -61,7 +61,7 @@ constexpr int  kNametagFontShrink = 6;
 
 // typing bubble (TypingBubble.h bitmap drawn above a player's nametag)
 constexpr float kBubbleScale    = 1.6f;  // bitmap size multiplier (15px * this)
-constexpr float kBubbleY        = 34.0f; // px ABOVE the nametag point (raise if it overlaps the name)
+constexpr float kBubbleY        = 4.0f;  // px ABOVE the nametag point (default; chabar.ini [bubble] OffsetY overrides)
 constexpr float kBubbleBob      = 1.5f;  // up/down wobble (px), 0 = still
 constexpr float kBubbleHoldSec  = 0.6f;  // stays visible this long after the last "typing" mark
 constexpr bool  kBubbleDebugAll = false; // true = draw above EVERY player, to test the look
@@ -112,6 +112,7 @@ void Log(const char* fmt, ...) {
 void LogLine(const char* line) { Log("%s", line); }
 
 bool g_bubbleAll = false;
+float g_bubbleY = kBubbleY;
 struct Modules { bool early = true, fps = true, damage = true; } g_mod;
 
 void LoadIni() {
@@ -122,8 +123,9 @@ void LoadIni() {
     g_mod.early  = GetPrivateProfileIntA("modules", "EarlyPatches", 1, path) != 0;
     g_mod.fps    = GetPrivateProfileIntA("modules", "FpsFixes", 1, path) != 0;
     g_mod.damage = GetPrivateProfileIntA("modules", "SampDamageFix", 1, path) != 0;
+    g_bubbleY = (float)GetPrivateProfileIntA("bubble", "OffsetY", (int)kBubbleY, path);
     g_bubbleAll = GetPrivateProfileIntA("bubble", "ShowAll", kBubbleDebugAll ? 1 : 0, path) != 0;
-    fpsfixes::g_disableSiren = GetPrivateProfileIntA("fpsfixes", "DisableSiren", 0, path) != 0;
+    fpsfixes::g_disableSiren = GetPrivateProfileIntA("fpsfixes", "DisableSiren", 1, path) != 0;
     GetPrivateProfileStringA("fpsfixes", "SkipGroups", "", fpsfixes::g_skip, sizeof fpsfixes::g_skip, path);
     Log("chabar: ini early=%d fps=%d damage=%d siren-off=%d skip='%s'", g_mod.early, g_mod.fps, g_mod.damage,
         (int)fpsfixes::g_disableSiren, fpsfixes::g_skip);
@@ -443,7 +445,7 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
 
     const double now = NowSec();
     if (g_bubbleAll || IsTypingAt(*pos, now))
-        DrawBubble(dev, scr.x, scr.y - kBubbleY * s, a, s, now);
+        DrawBubble(dev, scr.x, scr.y - g_bubbleY * s, a, s, now);
 }
 
 constexpr DWORD kOff_FontHeight_R1 = 0xB3C60;

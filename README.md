@@ -35,9 +35,11 @@ EarlyPatches=1
 FpsFixes=1
 SampDamageFix=1
 [fpsfixes]
-DisableSiren=0
+DisableSiren=1          ; default 1 (off): the siren/horn hook is the riskiest patch
 SkipGroups=          ; e.g. doors,coasting,turn damping,rail wheels,burnout,buoyancy,heli rotor,ped push,swimming,swim splashes
 ```
 Crashes are written to `chabar.log` as `CRASHLOG:` lines (address, module+offset, registers).
 
 Test the bubble drawing without any typing source: put `[bubble]` / `ShowAll=1` in chabar.ini (draws it above every player).
+
+[bubble] OffsetY=4 moves the bubble: bigger = higher, smaller/negative = closer to the name.
