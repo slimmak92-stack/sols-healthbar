@@ -24,6 +24,7 @@
 #include "LightPools.h"
 #include "Dirt.h"
 #include "ReloadRing.h"
+#include "Labels.h"
 #include "spike_abi.h"
 
 namespace {
@@ -140,7 +141,7 @@ void LogLine(const char* line) { Log("%s", line); }
 bool g_bubbleAll = false;
 float g_bubbleY = kBubbleY, g_bubbleX = kBubbleX;
 float g_barX = 0.0f, g_barY = 0.0f; // nudge the whole health bar (px at close range)
-struct Modules { bool early = true, fps = true, damage = true, light = true, ring = true, dirt = true; } g_mod;
+struct Modules { bool early = true, fps = true, damage = true, light = true, ring = true, dirt = true, labels = true; } g_mod;
 bool g_testDraw = false;
 
 void LoadIni() {
@@ -154,6 +155,8 @@ void LoadIni() {
     g_mod.dirt = GetPrivateProfileIntA("modules", "Dirt", 1, path) != 0;
     g_mod.light = GetPrivateProfileIntA("modules", "LightPools", 1, path) != 0;
     g_mod.ring = GetPrivateProfileIntA("modules", "ReloadRing", 1, path) != 0;
+    g_mod.labels = GetPrivateProfileIntA("modules", "Labels", 1, path) != 0;
+    labels::SetHideTyping(GetPrivateProfileIntA("labels", "HideTyping", 0, path) != 0);
     g_testDraw = GetPrivateProfileIntA("debug", "TestDraw", 0, path) != 0;
     g_bubbleY = (float)(int)GetPrivateProfileIntA("bubble", "OffsetY", (int)kBubbleY, path);
     g_bubbleX = (float)(int)GetPrivateProfileIntA("bubble", "OffsetX", (int)kBubbleX, path);
@@ -592,6 +595,9 @@ DWORD WINAPI InitThread(LPVOID) {
     g_hooked = true;
     Log("chabar: hook OK at samp.dll+0x%X", off);
 
+    // samp.dll is certainly unpacked here; Labels checks its own signature and logs if it does not match.
+    if (g_mod.labels) labels::Install(base, &LogLine, &MarkTyping);
+
     reloadring::SetTest(g_testDraw);
     reloadring::SetLog(&LogLine);
     if (g_mod.ring) {
@@ -621,6 +627,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         g_initThread = CreateThread(nullptr, 0, InitThread, nullptr, 0, nullptr);
     } else if (reason == DLL_PROCESS_DETACH) {
         InterlockedExchange(&g_running, 0);
+        labels::Uninstall();
         if (g_mhInit) { MH_DisableHook(MH_ALL_HOOKS); MH_Uninitialize(); g_mhInit = false; g_hooked = false; }
         if (g_initThread) { CloseHandle(g_initThread); g_initThread = nullptr; }
     }

@@ -22,6 +22,7 @@ cmake --build build --config Release
 - `Dirt` – rebuilds blank vehicle grime textures from vehicle.txd and renders each car's own dirt level (needs SilentPatch)
 - `LightPools` – lamp light pools also fall on large static objects
 - `ReloadRing` – ring around the screen centre while reloading (EndScene hook)
+- `Labels` – hooks samp's 3D-label text draw: `{FAFA01}` in a nametag draws samp's hourglass (AFK) glyph, `{FAFA02}` marks the player as typing (chabar draws its own bubble). Needs 0.3DL R1 offsets, signature-checked
 - typing bubble bitmap is embedded in `main.cpp`
 - `spike_abi.h` / `gta_min.h` – `SafeRead` / `SafeCopy` helpers and the few GTA SA 1.0 US structs used
 
@@ -39,6 +40,9 @@ SampDamageFix=1
 LightPools=1
 ReloadRing=1
 Dirt=1
+Labels=1
+[labels]
+HideTyping=0
 [dirt]
 Rate=1.0
 RemoteCars=1

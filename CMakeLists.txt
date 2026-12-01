@@ -40,6 +40,7 @@ add_library(chabar SHARED
     src/LightPools.cpp
     src/Dirt.cpp
     src/ReloadRing.cpp
+    src/Labels.cpp
     ${MINHOOK_SOURCES}
 )
 
