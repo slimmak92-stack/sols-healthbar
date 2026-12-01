@@ -18,7 +18,7 @@ constexpr uintptr_t kPlayerPedPtr   = 0xB6F5F0;   // CPlayerPed* of the local pl
 constexpr uintptr_t kFnWeaponInfo   = 0x743C60;   // CWeaponInfo::GetWeaponInfo(type, skill) cdecl
 constexpr int       kPedHealth = 0x540, kPedWeapons = 0x5A0, kPedSelSlot = 0x718, kWeaponSize = 0x1C;
 constexpr int       kWepType = 0x00, kWepState = 0x04, kWepNextShot = 0x10, kInfoAmmoClip = 0x20;
-constexpr int       kStateReloading = 2, kNumSlots = 13, kPieces = 72;
+constexpr int       kStateReloading = 2, kNumSlots = 13, kPieces = 128;
 
 struct Vtx { float x, y, z, rhw; DWORD c; };
 
@@ -87,6 +87,27 @@ void Piece(std::vector<Vtx>& v, float cx, float cy, float a0, float a1, float r0
     v.insert(v.end(), { o0, o1, i1, o0, i1, i0 });
 }
 
+// Ring band whose inner edge is colour ci and outer edge colour co (used for 1 px feathered, anti-aliased edges).
+void Band(std::vector<Vtx>& v, float cx, float cy, float a0, float a1, float r0, float r1, DWORD ci, DWORD co) {
+    const float c0 = std::cos(a0), s0 = std::sin(a0), c1 = std::cos(a1), s1 = std::sin(a1);
+    const Vtx o0{cx + c0 * r1, cy + s0 * r1, 0, 1, co}, o1{cx + c1 * r1, cy + s1 * r1, 0, 1, co};
+    const Vtx i0{cx + c0 * r0, cy + s0 * r0, 0, 1, ci}, i1{cx + c1 * r0, cy + s1 * r0, 0, 1, ci};
+    v.insert(v.end(), { o0, o1, i1, o0, i1, i0 });
+}
+
+// Filled disc with a feathered rim.
+void Disc(std::vector<Vtx>& v, float cx, float cy, float r, float aa, DWORD c) {
+    constexpr int kSeg = 32;
+    const DWORD clear = c & 0x00FFFFFF;
+    const float step = 6.2831853f / kSeg;
+    for (int i = 0; i < kSeg; ++i) {
+        const float a0 = step * i, a1 = step * (i + 1);
+        const float c0 = std::cos(a0), s0 = std::sin(a0), c1 = std::cos(a1), s1 = std::sin(a1);
+        v.insert(v.end(), { Vtx{cx, cy, 0, 1, c}, Vtx{cx + c0 * r, cy + s0 * r, 0, 1, c}, Vtx{cx + c1 * r, cy + s1 * r, 0, 1, c} });
+        Band(v, cx, cy, a0, a1, r, r + aa, c, clear);
+    }
+}
+
 }
 
 void SetLog(void (*log)(const char* line)) { g_log = log; }
@@ -145,8 +166,11 @@ void Draw(IDirect3DDevice9* dev) {
     const float r0 = 15.0f * s, r1 = r0 + 4.2f * k, edge = 1.4f * k;
     const float step = 6.2831853f / kPieces, top = -1.5707963f, endA = top + 6.2831853f * done;
 
+    const float aa = 1.0f * k;   // feather width of the outer edges
     static std::vector<Vtx> verts;
     verts.clear();
+    verts.reserve(kPieces * 6 * 8 + 32 * 12);
+    constexpr DWORD kBlack = 0xFF000000, kClear = 0x00000000, kTrack = 0xFF464646, kFill = 0xFFFFFFFF;
     for (int pass = 0; pass < 3; ++pass) {   // outline, track, fill
         for (int i = 0; i < kPieces; ++i) {
             const float a0 = top + step * i;
@@ -154,11 +178,17 @@ void Draw(IDirect3DDevice9* dev) {
             if (a0 >= stop) break;
             const float nx = top + step * (i + 1);
             const float a1 = (i + 1 < kPieces && nx < stop) ? nx : stop;
-            if (pass == 0)      Piece(verts, cx, cy, a0, a1, r0 - edge, r1 + edge, 0xFF000000);
-            else if (pass == 1) Piece(verts, cx, cy, a0, a1, r0, r1, 0xFF464646);
-            else                Piece(verts, cx, cy, a0, a1, r0, r1, 0xFFFFFFFF);
+            if (pass == 0) {
+                Piece(verts, cx, cy, a0, a1, r0 - edge, r1 + edge, kBlack);
+                Band(verts, cx, cy, a0, a1, r1 + edge, r1 + edge + aa, kBlack, kClear);   // soft outer edge
+                Band(verts, cx, cy, a0, a1, r0 - edge - aa, r0 - edge, kClear, kBlack);   // soft inner edge
+            }
+            else if (pass == 1) Piece(verts, cx, cy, a0, a1, r0, r1, kTrack);
+            else                Piece(verts, cx, cy, a0, a1, r0, r1, kFill);
         }
     }
+    Disc(verts, cx, cy, 3.2f * k, aa, kBlack);   // centre dot with dark rim
+    Disc(verts, cx, cy, 1.8f * k, 0.0f, kFill);
     if (verts.empty()) return;
 
     IDirect3DStateBlock9* sb = nullptr;

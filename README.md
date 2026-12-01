@@ -39,6 +39,9 @@ SampDamageFix=1
 LightPools=1
 ReloadRing=1
 Dirt=1
+[dirt]
+Rate=1.0
+RemoteCars=1
 [fpsfixes]
 DisableSiren=1
 SkipGroups=

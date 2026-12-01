@@ -13,13 +13,14 @@
 namespace dirt {
 namespace {
 
-constexpr uintptr_t kFnRender = 0x6D0E60, kFnSetDirtTextures = 0x5D5DB0;
+constexpr uintptr_t kFnMakeDirty = 0x6D2BF0, kLocalPed = 0xB7CD98, kFnRender = 0x6D0E60, kFnSetDirtTextures = 0x5D5DB0;
 constexpr uintptr_t kDirtTextures = 0xC02BD0;      // RwTexture*[16]
 constexpr uintptr_t kModelInfoPtrs = 0xA9B0C8;     // CModelInfo::ms_modelInfoPtrs
 constexpr uintptr_t kFnRasterLock = 0x7FB2D0, kFnRasterUnlock = 0x7FAEC0;
 constexpr int kGrimeLevels = 16, kMaxModels = 20000;
-constexpr int kVehModelIndex = 0x22, kVehDirtLevel = 0x4B0;   // CEntity::m_nModelIndex, CVehicle::m_fDirtLevel
+constexpr int kVehDriver = 0x460, kVehModelIndex = 0x22, kVehDirtLevel = 0x4B0;   // CEntity::m_nModelIndex, CVehicle::m_fDirtLevel
 constexpr int kLockWrite = 1, kLockRead = 2, kLockNoFetch = 4;
+const uint8_t kMakeDirtyHead[10] = { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x0F, 0xB6, 0x47, 0x23 };
 const uint8_t kRenderHead[9] = { 0x56, 0x8B, 0xF1, 0xD9, 0x86, 0xB0, 0x04, 0x00, 0x00 };
 
 struct RwRaster { RwRaster* parent; uint8_t* pixels; uint8_t* palette; int32_t width, height, depth, stride; };
@@ -30,7 +31,9 @@ using RasterUnlock_t = RwRaster*(__cdecl*)(RwRaster*);
 using SetDirtTextures_t = void(__cdecl*)(void*, int);
 
 void (*g_log)(const char*) = nullptr;
-SafetyHookInline g_render{};
+SafetyHookInline g_render{}, g_makeDirty{};
+float g_rate = 1.0f;
+bool g_remoteCars = true;
 bool g_grimeChecked = false;
 
 void Logf(const char* fmt, ...) {
@@ -125,6 +128,30 @@ void FixGrime() {
          Blank(tex[kGrimeLevels - 1]) ? "NO" : "yes");
 }
 
+// Stock CVehicle::MakeDirty (ground contact -> dirt, wet road -> cleaner). Runs the same on every server:
+// no server data is needed, each client simply dirties the cars it simulates.
+void __fastcall HookMakeDirty(void* veh, void*, void* colPoint) {
+    auto* v = static_cast<uint8_t*>(veh);
+    float before = 0.0f;
+    const bool ok = SafeRead(v + kVehDirtLevel, before);
+    g_makeDirty.unsafe_thiscall<void>(veh, colPoint);
+    if (!ok) return;
+
+    float after = 0.0f;
+    if (!SafeRead(v + kVehDirtLevel, after)) return;
+    if (!g_remoteCars) {
+        void *driver = nullptr, *me = nullptr;
+        SafeRead(v + kVehDriver, driver);
+        SafeRead(reinterpret_cast<const void*>(kLocalPed), me);
+        if (driver != me) { *reinterpret_cast<float*>(v + kVehDirtLevel) = before; return; }
+    }
+    if (after > before && g_rate != 1.0f) {
+        float scaled = before + (after - before) * g_rate;
+        scaled = scaled < 0.0f ? 0.0f : (scaled > 15.0f ? 15.0f : scaled);
+        *reinterpret_cast<float*>(v + kVehDirtLevel) = scaled;
+    }
+}
+
 void __fastcall HookRender(void* veh, void*) {
     if (!g_grimeChecked) { g_grimeChecked = true; FixGrime(); }
 
@@ -140,11 +167,24 @@ void __fastcall HookRender(void* veh, void*) {
 
 }  // namespace
 
+void Configure(float rate, bool remoteCars) {
+    g_rate = rate < 0.0f ? 0.0f : (rate > 10.0f ? 10.0f : rate);
+    g_remoteCars = remoteCars;
+}
+
 void Install(void (*log)(const char* line)) {
     static bool s_tried = false;
     if (s_tried) return;
     s_tried = true;
     g_log = log;
+
+    uint8_t mh[sizeof kMakeDirtyHead] = {};
+    if (SafeCopy(reinterpret_cast<const void*>(kFnMakeDirty), mh, sizeof mh) && std::memcmp(mh, kMakeDirtyHead, sizeof mh) == 0) {
+        g_makeDirty = safetyhook::create_inline(reinterpret_cast<void*>(kFnMakeDirty), reinterpret_cast<void*>(&HookMakeDirty));
+        Logf("dirt: MakeDirty hook %s (rate %.2f, remote cars %d)", static_cast<bool>(g_makeDirty) ? "ok" : "FAILED", g_rate, (int)g_remoteCars);
+    } else {
+        Logf("dirt: CVehicle::MakeDirty is not the 1.0 US code -- dirt stays stock");
+    }
 
     uint8_t head[sizeof kRenderHead] = {}, jmp = 0;
     if (!SafeCopy(reinterpret_cast<const void*>(kFnRender), head, sizeof head) || std::memcmp(head, kRenderHead, sizeof head) != 0) {

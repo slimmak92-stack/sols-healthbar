@@ -16,6 +16,7 @@
 #include <intrin.h>
 #include <wingdi.h>
 #include <cstring>
+#include <cstdlib>
 
 #include "EarlyPatches.h"
 #include "FpsFixes.h"
@@ -569,7 +570,14 @@ DWORD WINAPI InitThread(LPVOID) {
         Sleep(100);
     }
     if (g_mod.damage && ep == kEP_R1) sampdamagefix::Install(&LogLine);
-    if (g_mod.dirt) dirt::Install(&LogLine);
+    if (g_mod.dirt) {
+        char p[MAX_PATH]; GetModuleFileNameA(g_self, p, MAX_PATH);
+        if (char* dot = strrchr(p, '.')) strcpy_s(dot, p + MAX_PATH - dot, ".ini");
+        char rate[32];
+        GetPrivateProfileStringA("dirt", "Rate", "1.0", rate, sizeof rate, p);
+        dirt::Configure((float)atof(rate), GetPrivateProfileIntA("dirt", "RemoteCars", 1, p) != 0);
+        dirt::Install(&LogLine);
+    }
     
     // Waits up to 30 s for samp.dll to be unpacked, so it runs after the fixes above.
     if (ep == kEP_R1) HookFontHeight(base);
