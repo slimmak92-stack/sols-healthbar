@@ -23,6 +23,7 @@
 #include "TypingBubble.h"
 #include "OwnBubble.h"
 #include "LightPools.h"
+#include "ReloadRing.h"
 #include "spike_abi.h"
 
 namespace {
@@ -118,7 +119,7 @@ void LogLine(const char* line) { Log("%s", line); }
 bool g_bubbleAll = false;
 float g_bubbleY = kBubbleY, g_bubbleX = kBubbleX;
 float g_barX = 0.0f, g_barY = 0.0f; // nudge the whole health bar (px at close range)
-struct Modules { bool early = true, fps = true, damage = true, ownBubble = true, light = true; } g_mod;
+struct Modules { bool early = true, fps = true, damage = true, ownBubble = true, light = true, ring = true; } g_mod;
 
 void LoadIni() {
     char path[MAX_PATH];
@@ -130,6 +131,7 @@ void LoadIni() {
     g_mod.damage = GetPrivateProfileIntA("modules", "SampDamageFix", 1, path) != 0;
     g_mod.ownBubble = GetPrivateProfileIntA("modules", "OwnBubble", 1, path) != 0;
     g_mod.light = GetPrivateProfileIntA("modules", "LightPools", 1, path) != 0;
+    g_mod.ring = GetPrivateProfileIntA("modules", "ReloadRing", 1, path) != 0;
     g_bubbleY = (float)(int)GetPrivateProfileIntA("bubble", "OffsetY", (int)kBubbleY, path);
     g_bubbleX = (float)(int)GetPrivateProfileIntA("bubble", "OffsetX", (int)kBubbleX, path);
     g_barX = (float)(int)GetPrivateProfileIntA("bar", "OffsetX", 0, path);
@@ -474,6 +476,17 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
     }
 }
 
+using EndScene_t = HRESULT(__stdcall*)(IDirect3DDevice9*);
+EndScene_t g_origEndScene = nullptr;
+HRESULT __stdcall HookEndScene(IDirect3DDevice9* dev) {
+    static bool s_logged = false;
+    if (g_mod.ring && dev == GetDevice()) {
+        if (!s_logged) { s_logged = true; Log("chabar: EndScene hook running (reload ring on)"); }
+        reloadring::Draw(dev);
+    }
+    return g_origEndScene(dev);
+}
+
 constexpr DWORD kOff_FontHeight_R1 = 0xB3C60;
 using FontHeight_t = int(__cdecl*)();
 FontHeight_t g_origFontHeight = nullptr;
@@ -549,6 +562,14 @@ DWORD WINAPI InitThread(LPVOID) {
     if (st != MH_OK) { Log("chabar: MH_EnableHook failed: %s", MH_StatusToString(st)); return 0; }
     g_hooked = true;
     Log("chabar: hook OK at samp.dll+0x%X", off);
+
+    if (g_mod.ring) {
+        IDirect3DDevice9* dev = GetDevice();
+        void** vt = dev ? *reinterpret_cast<void***>(dev) : nullptr;
+        if (vt && MH_CreateHook(vt[42], reinterpret_cast<LPVOID>(&HookEndScene), reinterpret_cast<LPVOID*>(&g_origEndScene)) == MH_OK
+            && MH_EnableHook(vt[42]) == MH_OK) Log("chabar: reload ring hook OK (EndScene)");
+        else Log("chabar: reload ring hook FAILED");
+    }
     return 0;
 }
 

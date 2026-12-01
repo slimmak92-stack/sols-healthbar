@@ -32,6 +32,7 @@ add_library(chabar SHARED
     src/SampDamageFix.cpp
     src/OwnBubble.cpp
     src/LightPools.cpp
+    src/ReloadRing.cpp
     ${MINHOOK_SOURCES}
 )
 
