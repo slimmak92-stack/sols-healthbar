@@ -485,6 +485,8 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
 
 using EndScene_t = HRESULT(__stdcall*)(IDirect3DDevice9*);
 EndScene_t g_origEndScene = nullptr;
+IDirect3DDevice9* g_hookDev = nullptr;   // device whose vtable was hooked. SA-MP later swaps the game's device
+                                         // pointer for its proxy, which then calls EndScene on THIS one.
 bool ProjectPt(const float* w, float* s) {
     Vec3 wv{w[0], w[1], w[2]}, sv{};
     float ww = 0.0f, hh = 0.0f;
@@ -498,7 +500,7 @@ HRESULT __stdcall HookEndScene(IDirect3DDevice9* dev) {
     static unsigned s_calls = 0, s_other = 0;
     static DWORD s_beat = 0, s_beats = 0;
     IDirect3DDevice9* game = GetDevice();
-    if (dev != game) {
+    if (dev != game && dev != g_hookDev) {
         if (++s_other == 1) Log("chabar: EndScene called on device %p, game device is %p -- not drawing on it", (void*)dev, (void*)game);
     } else {
         ++s_calls;
@@ -601,6 +603,7 @@ DWORD WINAPI InitThread(LPVOID) {
     if (g_mod.ring || g_mod.tracers) {
         IDirect3DDevice9* dev = GetDevice();
         void** vt = dev ? *reinterpret_cast<void***>(dev) : nullptr;
+        g_hookDev = dev;
         if (vt && MH_CreateHook(vt[42], reinterpret_cast<LPVOID>(&HookEndScene), reinterpret_cast<LPVOID*>(&g_origEndScene)) == MH_OK
             && MH_EnableHook(vt[42]) == MH_OK) Log("chabar: EndScene hook OK");
         else Log("chabar: EndScene hook FAILED");
