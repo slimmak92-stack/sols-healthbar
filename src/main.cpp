@@ -21,6 +21,8 @@
 #include "FpsFixes.h"
 #include "SampDamageFix.h"
 #include "TypingBubble.h"
+#include "OwnBubble.h"
+#include "LightPools.h"
 #include "spike_abi.h"
 
 namespace {
@@ -60,9 +62,10 @@ constexpr bool kShrinkNametagFont = true;
 constexpr int  kNametagFontShrink = 6;
 
 // typing bubble (TypingBubble.h bitmap drawn above a player's nametag)
-constexpr float kBubbleScale    = 1.6f;  // bitmap size multiplier (15px * this)
-constexpr float kBubbleY        = 4.0f;  // px ABOVE the nametag point (default; chabar.ini [bubble] OffsetY overrides)
-constexpr float kBubbleBob      = 1.5f;  // up/down wobble (px), 0 = still
+constexpr float kBubbleScale    = 0.75f; // bitmap size multiplier (15px * this) - small icon like SA-MP's hourglass
+constexpr float kBubbleY        = 0.0f;  // extra px UP from the health-bar row (chabar.ini [bubble] OffsetY)
+constexpr float kBubbleX        = 0.0f;  // extra px to the RIGHT of its default spot, left of the bar (OffsetX)
+constexpr float kBubbleBob      = 0.0f;  // up/down wobble (px), 0 = still
 constexpr float kBubbleHoldSec  = 0.6f;  // stays visible this long after the last "typing" mark
 constexpr bool  kBubbleDebugAll = false; // true = draw above EVERY player, to test the look
 // ======================================================
@@ -112,8 +115,8 @@ void Log(const char* fmt, ...) {
 void LogLine(const char* line) { Log("%s", line); }
 
 bool g_bubbleAll = false;
-float g_bubbleY = kBubbleY;
-struct Modules { bool early = true, fps = true, damage = true; } g_mod;
+float g_bubbleY = kBubbleY, g_bubbleX = kBubbleX;
+struct Modules { bool early = true, fps = true, damage = true, ownBubble = true, light = true; } g_mod;
 
 void LoadIni() {
     char path[MAX_PATH];
@@ -123,7 +126,10 @@ void LoadIni() {
     g_mod.early  = GetPrivateProfileIntA("modules", "EarlyPatches", 1, path) != 0;
     g_mod.fps    = GetPrivateProfileIntA("modules", "FpsFixes", 1, path) != 0;
     g_mod.damage = GetPrivateProfileIntA("modules", "SampDamageFix", 1, path) != 0;
+    g_mod.ownBubble = GetPrivateProfileIntA("modules", "OwnBubble", 1, path) != 0;
+    g_mod.light = GetPrivateProfileIntA("modules", "LightPools", 1, path) != 0;
     g_bubbleY = (float)GetPrivateProfileIntA("bubble", "OffsetY", (int)kBubbleY, path);
+    g_bubbleX = (float)GetPrivateProfileIntA("bubble", "OffsetX", (int)kBubbleX, path);
     g_bubbleAll = GetPrivateProfileIntA("bubble", "ShowAll", kBubbleDebugAll ? 1 : 0, path) != 0;
     fpsfixes::g_disableSiren = GetPrivateProfileIntA("fpsfixes", "DisableSiren", 1, path) != 0;
     GetPrivateProfileStringA("fpsfixes", "SkipGroups", "", fpsfixes::g_skip, sizeof fpsfixes::g_skip, path);
@@ -233,14 +239,14 @@ IDirect3DTexture9* GetBubbleTex(IDirect3DDevice9* dev) {
 }
 
 // Call while StateGuard is alive (it already set up alpha blending / no z / no cull).
-void DrawBubble(IDirect3DDevice9* dev, float cx, float bottomY, DWORD alpha, float s, double now) {
+void DrawBubble(IDirect3DDevice9* dev, float cx, float cy, DWORD alpha, float s, double now) {
     IDirect3DTexture9* tex = GetBubbleTex(dev);
     static bool s_logged = false;
     if (!s_logged) { s_logged = true; Log("chabar: typing bubble first draw (texture %s)", tex ? "ok" : "FAILED"); }
     if (!tex) return;
     const float size = kBubbleW * kBubbleScale * s;
     const float bob = kBubbleBob * std::sin((float)now * 4.0f);
-    const float x0 = std::floor(cx - size * 0.5f) - 0.5f, y0 = std::floor(bottomY - size + bob) - 0.5f;
+    const float x0 = std::floor(cx - size * 0.5f) - 0.5f, y0 = std::floor(cy - size * 0.5f + bob) - 0.5f;
 
     DWORD a2 = 0, minF = 0, magF = 0;
     dev->GetTextureStageState(0, D3DTSS_ALPHAARG2, &a2);
@@ -404,6 +410,7 @@ struct StateGuard {
 };
 
 void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, float armour, float dist) {
+    lightpools::Set(g_mod.light, &LogLine); // runs on the game thread; polls itself every 250 ms
     const bool dialogOpen = IsSampDialogOpen();
     SyncDialogCursorState(dialogOpen);
     if (dialogOpen && kHideHealthbarsOnDialog) return;
@@ -445,7 +452,13 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
 
     const double now = NowSec();
     if (g_bubbleAll || IsTypingAt(*pos, now))
-        DrawBubble(dev, scr.x, scr.y - g_bubbleY * s, a, s, now);
+    {
+        // small icon in the health-bar row, just left of the bar (like SA-MP's hourglass)
+        const float isz = kBubbleW * kBubbleScale * s;
+        const float barLeft = scr.x - kStep * s * kSquares * 0.5f;
+        DrawBubble(dev, barLeft - isz * 0.5f - 3.0f * s + g_bubbleX * s,
+                   scr.y + kBaseY * s - g_bubbleY * s, a, s, now);
+    }
 }
 
 constexpr DWORD kOff_FontHeight_R1 = 0xB3C60;
@@ -512,6 +525,7 @@ DWORD WINAPI InitThread(LPVOID) {
         Sleep(100);
     }
     if (g_mod.damage && ep == kEP_R1) sampdamagefix::Install(&LogLine);
+    if (g_mod.ownBubble && ep == kEP_R1) ownbubble::Install(base, &LogLine);
 
     while (InterlockedCompareExchange(&g_running, 1, 1) && !GetDevice()) Sleep(100);
     Sleep(1000);

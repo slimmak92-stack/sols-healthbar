@@ -30,6 +30,8 @@ add_library(chabar SHARED
     src/EarlyPatches.cpp
     src/FpsFixes.cpp
     src/SampDamageFix.cpp
+    src/OwnBubble.cpp
+    src/LightPools.cpp
     ${MINHOOK_SOURCES}
 )
 

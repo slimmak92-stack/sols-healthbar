@@ -18,6 +18,8 @@ cmake --build build --config Release
 - `EarlyPatches` – pool/cache enlargements, video-mode fix, load guards (run first in the init thread)
 - `FpsFixes` – frame-rate dependent fixes (doors, swimming, siren/horn, etc.)
 - `SampDamageFix` – keeps EBX in samp's ComputeDamageResponse hook (R1)
+- `OwnBubble` – draws your own SA-MP chat bubble when a trusted server sends op 61 (R1 only; needs an op source, see `HostApi.h` / `ServerTrust.h` stubs)
+- `LightPools` – lamp light pools also fall on large static objects (polled from the nametag hook)
 - `spike_abi.h` – `SafeRead` / `SafeCopy` helpers
 - `TypingBubble.h` – 15x15 alpha bitmap for a typing bubble (data only, not drawn yet)
 
@@ -34,6 +36,8 @@ Set `kBubbleDebugAll = true` to preview the bubble above every player.
 EarlyPatches=1
 FpsFixes=1
 SampDamageFix=1
+OwnBubble=1
+LightPools=1
 [fpsfixes]
 DisableSiren=1          ; default 1 (off): the siren/horn hook is the riskiest patch
 SkipGroups=          ; e.g. doors,coasting,turn damping,rail wheels,burnout,buoyancy,heli rotor,ped push,swimming,swim splashes
@@ -42,4 +46,4 @@ Crashes are written to `chabar.log` as `CRASHLOG:` lines (address, module+offset
 
 Test the bubble drawing without any typing source: put `[bubble]` / `ShowAll=1` in chabar.ini (draws it above every player).
 
-[bubble] OffsetY=4 moves the bubble: bigger = higher, smaller/negative = closer to the name.
+[bubble] OffsetX/OffsetY nudge the small bubble icon (left of the health bar). Y: bigger = higher.
