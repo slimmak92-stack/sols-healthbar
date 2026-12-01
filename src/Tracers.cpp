@@ -25,8 +25,12 @@ constexpr float kSpeed = 0.26f;      // m per game ms
 constexpr float kLen = 4.0f;         // m
 constexpr float kMaxDist = 350.0f;
 constexpr float kMinDist = 1.0f;
+constexpr float kMinLifeMs = 160.0f;   // a short shot still stays on screen this long (else it lasts one frame)
 
-struct Tracer { float a[3], dir[3], dist; unsigned born; bool on; };
+inline float LenFor(float dist) { const float l = dist * 0.45f; return l < kLen ? l : kLen; }   // short shots get a short streak
+inline float SpeedFor(float dist) { const float v = (dist + LenFor(dist)) / kMinLifeMs; return v < kSpeed ? v : kSpeed; }
+
+struct Tracer { float a[3], dir[3], dist; unsigned born; bool on; float speed, len; };
 struct Vtx { float x, y, z, rhw; DWORD c; };
 
 Tracer   g_t[kMax];
@@ -70,7 +74,7 @@ void Collect(bool hideStock) {
         if (dist < kMinDist) continue;
         Tracer& t = g_t[g_next];
         g_next = (g_next + 1) % kMax;
-        t = { { a[0], a[1], a[2] }, { dx / dist, dy / dist, dz / dist }, dist > kMaxDist ? kMaxDist : dist, now, true };
+        t = { { a[0], a[1], a[2] }, { dx / dist, dy / dist, dz / dist }, dist > kMaxDist ? kMaxDist : dist, now, true, SpeedFor(dist > kMaxDist ? kMaxDist : dist), LenFor(dist > kMaxDist ? kMaxDist : dist) };
         if (hideStock) { const uint8_t zero = 0; SafeCopy(&zero, reinterpret_cast<void*>(e + kExists), 1); }
         g_logged = true;
         Logf("tracers: shot in slot %d, %.1f m, born %u now %u", i, static_cast<double>(dist), born, now);
@@ -95,7 +99,7 @@ void Draw(IDirect3DDevice9* dev, ProjectFn project, bool hideStock) {
             s_lastFake = t0;
             Tracer& t = g_t[g_next];
             g_next = (g_next + 1) % kMax;
-            t = { { c[0] + f[0] * 3.0f, c[1] + f[1] * 3.0f, c[2] + f[2] * 3.0f }, { f[0], f[1], f[2] }, 80.0f, t0, true };
+            t = { { c[0] + f[0] * 3.0f, c[1] + f[1] * 3.0f, c[2] + f[2] * 3.0f }, { f[0], f[1], f[2] }, 80.0f, t0, true, SpeedFor(80.0f), LenFor(80.0f) };
             Logf("tracers: TestDraw fake shot");
         }
     }
@@ -109,30 +113,34 @@ void Draw(IDirect3DDevice9* dev, ProjectFn project, bool hideStock) {
 
     static std::vector<Vtx> verts;
     verts.clear();
+    // Same look as the SOLS core's ribbons: an orange glow under a cream core, soft edges, bright head, tail fades to nothing,
+    // alpha grows over the first 4 m. Screen-space here (no plugin-sdk / RwIm3D), so it is not hidden behind walls.
+    auto ribbon = [&](const float* T, const float* H, float nx, float ny, float hw, uint8_t r, uint8_t g, uint8_t b, uint8_t aHead) {
+        const Vtx vT{ T[0], T[1], 0, 1, D3DCOLOR_ARGB(0, r, g, b) }, vH{ H[0], H[1], 0, 1, D3DCOLOR_ARGB(aHead, r, g, b) };
+        const Vtx vTp{ T[0] + nx * hw, T[1] + ny * hw, 0, 1, D3DCOLOR_ARGB(0, r, g, b) }, vHp{ H[0] + nx * hw, H[1] + ny * hw, 0, 1, D3DCOLOR_ARGB(0, r, g, b) };
+        const Vtx vTm{ T[0] - nx * hw, T[1] - ny * hw, 0, 1, D3DCOLOR_ARGB(0, r, g, b) }, vHm{ H[0] - nx * hw, H[1] - ny * hw, 0, 1, D3DCOLOR_ARGB(0, r, g, b) };
+        verts.insert(verts.end(), { vT, vH, vHp,  vT, vHp, vTp,  vT, vHm, vH,  vT, vTm, vHm });
+    };
     for (Tracer& t : g_t) {
         if (!t.on) continue;
-        const float head = kSpeed * static_cast<float>(now - t.born);
-        const float tail = head - kLen;
+        const float head = t.speed * static_cast<float>(now - t.born);
+        const float tail = head - t.len;
         if (tail >= t.dist || now < t.born) { t.on = false; continue; }
         const float h = head > t.dist ? t.dist : head, l = tail < 0.0f ? 0.0f : tail;
-        if (h <= l) continue;
+        if (h - l < 0.05f) continue;
         const float wh[3] = { t.a[0] + t.dir[0] * h, t.a[1] + t.dir[1] * h, t.a[2] + t.dir[2] * h };
         const float wl[3] = { t.a[0] + t.dir[0] * l, t.a[1] + t.dir[1] * l, t.a[2] + t.dir[2] * l };
         float sh[3], sl[3];
         if (!project(wh, sh) || !project(wl, sl)) { static int s_failed = 0; if (s_failed++ < 3) Logf("tracers: projection failed (head %.0f %.0f %.0f)", static_cast<double>(wh[0]), static_cast<double>(wh[1]), static_cast<double>(wh[2])); continue; }
         float dx = sh[0] - sl[0], dy = sh[1] - sl[1];
-        const float len = std::sqrt(dx * dx + dy * dy);
-        if (len < 0.5f) continue;
-        dx /= len; dy /= len;
-        const float cx = wh[0] - cam[0], cy = wh[1] - cam[1], cz = wh[2] - cam[2];
-        const float cd = std::sqrt(cx * cx + cy * cy + cz * cz);
-        float w = (40.0f / (cd > 4.0f ? cd : 4.0f)) * 1.6f * px;
-        w = w < 0.8f ? 0.8f : (w > 3.0f ? 3.0f : w);
-        const float nx = -dy * w * 0.5f, ny = dx * w * 0.5f;
-        const DWORD ch = 0xFFFFF0B4, ct = 0x00FFC060;   // bright head, fading tail
-        const Vtx a0{ sh[0] + nx, sh[1] + ny, 0, 1, ch }, a1{ sh[0] - nx, sh[1] - ny, 0, 1, ch };
-        const Vtx b0{ sl[0] + nx, sl[1] + ny, 0, 1, ct }, b1{ sl[0] - nx, sl[1] - ny, 0, 1, ct };
-        verts.insert(verts.end(), { a0, a1, b1, a0, b1, b0 });
+        const float slen = std::sqrt(dx * dx + dy * dy);
+        if (slen < 0.5f) continue;
+        dx /= slen; dy /= slen;
+        const float nx = -dy, ny = dx;
+        const float grow = h / 4.0f < 1.0f ? h / 4.0f : 1.0f;
+        const float glowHw = 4.2f * (px < 1.0f ? 1.0f : px), coreHw = 1.2f * (px < 1.0f ? 1.0f : px);
+        ribbon(sl, sh, nx, ny, glowHw, 255, 165, 60, static_cast<uint8_t>(115.0f * grow));
+        ribbon(sl, sh, nx, ny, coreHw, 255, 242, 205, static_cast<uint8_t>(255.0f * grow));
     }
     if (verts.empty()) return;
 

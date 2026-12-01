@@ -110,15 +110,17 @@ void Draw(IDirect3DDevice9* dev) {
     uintptr_t wep = 0;
     int type = 0;
     reloading = Reloading(ped, wep, type);
-    {   // log each change of the active weapon's type/state (first 24) so a wrong state value shows up
-        uint8_t slot = 0; int32_t t = 0, st = 0;
-        if (Rd(ped + kPedSelSlot, slot) && slot < kNumSlots && Rd(ped + kPedWeapons + slot * kWeaponSize + kWepType, t)
-            && Rd(ped + kPedWeapons + slot * kWeaponSize + kWepState, st)) {
-            const int key = (t << 8) | (st & 0xFF);
-            if (key != s_last && s_lines < 24) {
-                s_last = key; ++s_lines;
-                Logf("reload ring: ped %08X slot %u weapon %d state %d clip %d -> %s", static_cast<unsigned>(ped), slot, t, st,
-                     (t > 0 && t < 47) ? ClipSize(t) : -1, reloading ? "RELOADING" : "idle");
+    {   // log weapon changes and every state >= 2 (reload etc.); plain idle/firing flips are skipped (they would fill the log)
+        uint8_t slot = 0; int32_t t = 0, st = 0, clip = 0, total = 0;
+        if (Rd(ped + kPedSelSlot, slot) && slot < kNumSlots) {
+            const uintptr_t ww = ped + kPedWeapons + slot * kWeaponSize;
+            if (Rd(ww + kWepType, t) && Rd(ww + kWepState, st) && Rd(ww + 0x08, clip) && Rd(ww + 0x0C, total)) {
+                const int key = (t << 8) | (st >= 2 ? st : 0xFF);
+                if (key != s_last && s_lines < 60) {
+                    s_last = key; ++s_lines;
+                    Logf("reload ring: slot %u weapon %d state %d ammo-in-clip %d total %d clip-size %d -> %s", slot, t, st, clip, total,
+                         (t > 0 && t < 47) ? ClipSize(t) : -1, reloading ? "RELOADING" : "idle");
+                }
             }
         }
     }
@@ -129,7 +131,16 @@ void Draw(IDirect3DDevice9* dev) {
 
     D3DVIEWPORT9 vp{};
     if (FAILED(dev->GetViewport(&vp)) || !vp.Width || !vp.Height) return;
-    const float cx = vp.Width * 0.5f, cy = vp.Height * 0.5f;
+    // Like the SOLS core: in the aim camera modes (53, 55, 65) the ring sits on the 3rd-person crosshair, otherwise screen centre.
+    // Every read is checked, so wrong offsets only mean "screen centre".
+    float cx = vp.Width * 0.5f, cy = vp.Height * 0.5f;
+    {
+        uint8_t ac = 0; uint16_t mode = 0; float mx = 0.0f, my = 0.0f;
+        if (Rd(0xB6F081, ac) && ac < 3 && Rd(0xB6F1E0 + ac * 0x238 + 0x0C, mode) && (mode == 53 || mode == 55 || mode == 65)
+            && Rd(0xB6EC14, mx) && Rd(0xB6EC10, my) && mx > 0.05f && mx < 0.95f && my > 0.05f && my < 0.95f) {
+            cx = vp.Width * mx; cy = vp.Height * my;
+        }
+    }
     const float s = vp.Height / 1080.0f, k = s < 1.0f ? 1.0f : s;
     const float r0 = 15.0f * s, r1 = r0 + 4.2f * k, edge = 1.4f * k;
     const float step = 6.2831853f / kPieces, top = -1.5707963f, endA = top + 6.2831853f * done;
