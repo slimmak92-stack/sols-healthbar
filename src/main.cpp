@@ -21,6 +21,7 @@
 #include "FpsFixes.h"
 #include "SampDamageFix.h"
 #include "LightPools.h"
+#include "Dirt.h"
 #include "ReloadRing.h"
 #include "spike_abi.h"
 
@@ -138,7 +139,7 @@ void LogLine(const char* line) { Log("%s", line); }
 bool g_bubbleAll = false;
 float g_bubbleY = kBubbleY, g_bubbleX = kBubbleX;
 float g_barX = 0.0f, g_barY = 0.0f; // nudge the whole health bar (px at close range)
-struct Modules { bool early = true, fps = true, damage = true, light = true, ring = true; } g_mod;
+struct Modules { bool early = true, fps = true, damage = true, light = true, ring = true, dirt = true; } g_mod;
 bool g_testDraw = false;
 
 void LoadIni() {
@@ -149,6 +150,7 @@ void LoadIni() {
     g_mod.early  = GetPrivateProfileIntA("modules", "EarlyPatches", 1, path) != 0;
     g_mod.fps    = GetPrivateProfileIntA("modules", "FpsFixes", 1, path) != 0;
     g_mod.damage = GetPrivateProfileIntA("modules", "SampDamageFix", 1, path) != 0;
+    g_mod.dirt = GetPrivateProfileIntA("modules", "Dirt", 1, path) != 0;
     g_mod.light = GetPrivateProfileIntA("modules", "LightPools", 1, path) != 0;
     g_mod.ring = GetPrivateProfileIntA("modules", "ReloadRing", 1, path) != 0;
     g_testDraw = GetPrivateProfileIntA("debug", "TestDraw", 0, path) != 0;
@@ -567,6 +569,7 @@ DWORD WINAPI InitThread(LPVOID) {
         Sleep(100);
     }
     if (g_mod.damage && ep == kEP_R1) sampdamagefix::Install(&LogLine);
+    if (g_mod.dirt) dirt::Install(&LogLine);
     
     // Waits up to 30 s for samp.dll to be unpacked, so it runs after the fixes above.
     if (ep == kEP_R1) HookFontHeight(base);

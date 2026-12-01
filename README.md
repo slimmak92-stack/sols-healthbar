@@ -19,6 +19,7 @@ cmake --build build --config Release
 - `EarlyPatches` – pool/cache enlargements, video-mode fix, load guards
 - `FpsFixes` – frame-rate dependent fixes (doors, swimming, siren/horn, etc.)
 - `SampDamageFix` – keeps EBX in samp's ComputeDamageResponse hook (R1)
+- `Dirt` – rebuilds blank vehicle grime textures from vehicle.txd and renders each car's own dirt level (needs SilentPatch)
 - `LightPools` – lamp light pools also fall on large static objects
 - `ReloadRing` – ring around the screen centre while reloading (EndScene hook)
 - typing bubble bitmap is embedded in `main.cpp`
@@ -37,6 +38,7 @@ FpsFixes=1
 SampDamageFix=1
 LightPools=1
 ReloadRing=1
+Dirt=1
 [fpsfixes]
 DisableSiren=1
 SkipGroups=

@@ -38,6 +38,7 @@ add_library(chabar SHARED
     src/FpsFixes.cpp
     src/SampDamageFix.cpp
     src/LightPools.cpp
+    src/Dirt.cpp
     src/ReloadRing.cpp
     ${MINHOOK_SOURCES}
 )
