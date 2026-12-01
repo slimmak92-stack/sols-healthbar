@@ -165,7 +165,10 @@ void __fastcall HookRender(void* veh, void*) {
         ++s_logged;
         Logf("dirt: Render hook running, model %u dirt level %.2f", (unsigned)model, dirt);
     }
-    if (SafeRead(v + kVehModelIndex, model) && SafeRead(v + kVehDirtLevel, dirt) && model < kMaxModels) {
+    // Per-car dirt level only with SilentPatch's SetDirtTextures (it starts with a jmp); stock Render does its own.
+    uint8_t first = 0;
+    if (SafeRead(reinterpret_cast<const void*>(kFnSetDirtTextures), first) && first == 0xE9
+        && SafeRead(v + kVehModelIndex, model) && SafeRead(v + kVehDirtLevel, dirt) && model < kMaxModels) {
         void* mi = nullptr;
         if (SafeRead(reinterpret_cast<const void*>(kModelInfoPtrs + model * 4), mi) && mi)
             reinterpret_cast<SetDirtTextures_t>(kFnSetDirtTextures)(mi, static_cast<int>(dirt) & 0xF);
@@ -200,15 +203,9 @@ bool Install(void (*log)(const char* line)) {
     }
     if (s_rDone) return true;
 
-    uint8_t head[sizeof kRenderHead] = {}, jmp = 0;
+    uint8_t head[sizeof kRenderHead] = {};
     if (!SafeCopy(reinterpret_cast<const void*>(kFnRender), head, sizeof head) || std::memcmp(head, kRenderHead, sizeof head) != 0) {
         Logf("dirt: CVehicle::Render is not the 1.0 US code -- skipped");
-        s_rDone = true;
-        return true;
-    }
-    if (!SafeRead(reinterpret_cast<const void*>(kFnSetDirtTextures), jmp) || jmp != 0xE9) {
-        if (s_tries < 50) return false;
-        Logf("dirt: SetDirtTextures is still the stock one after %d tries (first byte %02X, no SilentPatch?) -- Render hook skipped", s_tries, jmp);
         s_rDone = true;
         return true;
     }
