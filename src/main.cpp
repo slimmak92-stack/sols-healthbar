@@ -579,7 +579,10 @@ DWORD WINAPI InitThread(LPVOID) {
         char rate[32];
         GetPrivateProfileStringA("dirt", "Rate", "1.0", rate, sizeof rate, p);
         dirt::Configure((float)atof(rate), GetPrivateProfileIntA("dirt", "RemoteCars", 1, p) != 0);
-        dirt::Install(&LogLine);
+        for (int i = 0; i < 50 && InterlockedCompareExchange(&g_running, 1, 1); ++i) {
+            if (dirt::Install(&LogLine)) break;
+            Sleep(100);
+        }
     }
     
     // Waits up to 30 s for samp.dll to be unpacked, so it runs after the fixes above.

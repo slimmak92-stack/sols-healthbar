@@ -8,6 +8,7 @@ namespace dirt {
 //  - makes every car render its own dirt level (needs SilentPatch's SetDirtTextures)
 // rate: how fast cars get dirty (1 = stock). remoteCars: 0 = cars driven by other players don't get dirty on this client.
 void Configure(float rate, bool remoteCars);
-void Install(void (*log)(const char* line));
+// true = finished; false = SilentPatch not there yet, call again (every ~100 ms, up to 50 times).
+bool Install(void (*log)(const char* line));
 
 }

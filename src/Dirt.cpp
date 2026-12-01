@@ -139,6 +139,9 @@ void __fastcall HookMakeDirty(void* veh, void*, void* colPoint) {
 
     float after = 0.0f;
     if (!SafeRead(v + kVehDirtLevel, after)) return;
+    static bool s_first = false, s_up = false;
+    if (!s_first) { s_first = true; Logf("dirt: MakeDirty first call, level %.2f -> %.2f", before, after); }
+    if (!s_up && after > before) { s_up = true; Logf("dirt: a car got dirtier (%.2f -> %.2f)", before, after); }
     if (!g_remoteCars) {
         void *driver = nullptr, *me = nullptr;
         SafeRead(v + kVehDriver, driver);
@@ -157,6 +160,11 @@ void __fastcall HookRender(void* veh, void*) {
 
     uint16_t model = 0; float dirt = 0.0f;
     const auto* v = static_cast<const uint8_t*>(veh);
+    static int s_logged = 0;
+    if (s_logged < 3 && SafeRead(v + kVehModelIndex, model) && SafeRead(v + kVehDirtLevel, dirt)) {
+        ++s_logged;
+        Logf("dirt: Render hook running, model %u dirt level %.2f", (unsigned)model, dirt);
+    }
     if (SafeRead(v + kVehModelIndex, model) && SafeRead(v + kVehDirtLevel, dirt) && model < kMaxModels) {
         void* mi = nullptr;
         if (SafeRead(reinterpret_cast<const void*>(kModelInfoPtrs + model * 4), mi) && mi)
@@ -172,31 +180,42 @@ void Configure(float rate, bool remoteCars) {
     g_remoteCars = remoteCars;
 }
 
-void Install(void (*log)(const char* line)) {
-    static bool s_tried = false;
-    if (s_tried) return;
-    s_tried = true;
+// Returns true when finished (hooked, or definitively skipped). Returns false while SilentPatch has not
+// patched SetDirtTextures yet, so the caller can retry for a few seconds instead of giving up at once.
+bool Install(void (*log)(const char* line)) {
+    static bool s_mdDone = false, s_rDone = false;
+    static int s_tries = 0;
+    ++s_tries;
     g_log = log;
 
-    uint8_t mh[sizeof kMakeDirtyHead] = {};
-    if (SafeCopy(reinterpret_cast<const void*>(kFnMakeDirty), mh, sizeof mh) && std::memcmp(mh, kMakeDirtyHead, sizeof mh) == 0) {
-        g_makeDirty = safetyhook::create_inline(reinterpret_cast<void*>(kFnMakeDirty), reinterpret_cast<void*>(&HookMakeDirty));
-        Logf("dirt: MakeDirty hook %s (rate %.2f, remote cars %d)", static_cast<bool>(g_makeDirty) ? "ok" : "FAILED", g_rate, (int)g_remoteCars);
-    } else {
-        Logf("dirt: CVehicle::MakeDirty is not the 1.0 US code -- dirt stays stock");
+    if (!s_mdDone) {
+        s_mdDone = true;
+        uint8_t mh[sizeof kMakeDirtyHead] = {};
+        if (SafeCopy(reinterpret_cast<const void*>(kFnMakeDirty), mh, sizeof mh) && std::memcmp(mh, kMakeDirtyHead, sizeof mh) == 0) {
+            g_makeDirty = safetyhook::create_inline(reinterpret_cast<void*>(kFnMakeDirty), reinterpret_cast<void*>(&HookMakeDirty));
+            Logf("dirt: MakeDirty hook %s (rate %.2f, remote cars %d)", static_cast<bool>(g_makeDirty) ? "ok" : "FAILED", g_rate, (int)g_remoteCars);
+        } else {
+            Logf("dirt: CVehicle::MakeDirty is not the 1.0 US code -- dirt stays stock");
+        }
     }
+    if (s_rDone) return true;
 
     uint8_t head[sizeof kRenderHead] = {}, jmp = 0;
     if (!SafeCopy(reinterpret_cast<const void*>(kFnRender), head, sizeof head) || std::memcmp(head, kRenderHead, sizeof head) != 0) {
         Logf("dirt: CVehicle::Render is not the 1.0 US code -- skipped");
-        return;
+        s_rDone = true;
+        return true;
     }
     if (!SafeRead(reinterpret_cast<const void*>(kFnSetDirtTextures), jmp) || jmp != 0xE9) {
-        Logf("dirt: SetDirtTextures is the stock one (no SilentPatch) -- skipped");
-        return;
+        if (s_tries < 50) return false;
+        Logf("dirt: SetDirtTextures is still the stock one after %d tries (first byte %02X, no SilentPatch?) -- Render hook skipped", s_tries, jmp);
+        s_rDone = true;
+        return true;
     }
     g_render = safetyhook::create_inline(reinterpret_cast<void*>(kFnRender), reinterpret_cast<void*>(&HookRender));
-    Logf("dirt: Render hook %s", static_cast<bool>(g_render) ? "ok" : "FAILED");
+    Logf("dirt: Render hook %s (after %d tries)", static_cast<bool>(g_render) ? "ok" : "FAILED", s_tries);
+    s_rDone = true;
+    return true;
 }
 
 }  // namespace dirt
