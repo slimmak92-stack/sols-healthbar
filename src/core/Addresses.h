@@ -1,0 +1,76 @@
+#pragma once
+
+constexpr uintptr_t kModelPtrsOperand          = 0x408897;   // operand holding the ms_modelInfoPtrs address
+constexpr uintptr_t kFnColDtor                 = 0x40F700;
+constexpr uintptr_t kFnMiDeleteCol             = 0x4C4C40;
+constexpr uintptr_t kFnColAssign               = 0x40F7C0;
+constexpr uintptr_t kFnColCtor                 = 0x40FB60;
+constexpr uintptr_t kFnFxAddBulletImpact       = 0x49F3D0;
+constexpr uintptr_t kFnEventGroupAdd           = 0x4AB420;
+constexpr uintptr_t kFnScriptCommandEventCtor  = 0x4B0A00;
+constexpr uintptr_t kFnScriptCommandEventDtor  = 0x4B0A50;
+constexpr uintptr_t kFnVehMiDeleteRw           = 0x4C9890;   // CVehicleModelInfo::DeleteRwObject
+constexpr uintptr_t kFnCreateAnimAssocGroups   = 0x4D3CC0;
+constexpr uintptr_t kFnPlayGunSounds           = 0x503CE0;
+constexpr uintptr_t kFnEntitySetModel          = 0x532AE0;   // CEntity::SetModelIndex
+constexpr uintptr_t kFnEntityDeleteRw          = 0x534030;
+constexpr uintptr_t kFnLoadClumpFile           = 0x5372D0;   // CFileLoader::LoadClumpFile(RwStream*, modelIndex)
+constexpr uintptr_t kFnAppendKey               = 0x53CF70;   // CKeyGen::AppendStringToKey(key, str)
+constexpr uintptr_t kTxdStartOperand           = 0x5B62CF;   // operand holding the model count (TXD start)
+constexpr uintptr_t kFnGetWeaponSkill          = 0x5E3B60;   // CPed::GetWeaponSkill(eWeaponType), thiscall
+constexpr uintptr_t kFnWeaponRadiusOnScreen    = 0x609CD0;
+constexpr uintptr_t kFnUseGunClearAnim         = 0x61E190;   // CTaskSimpleUseGun::ClearAnim(CPed*), thiscall
+constexpr uintptr_t kFnGangDriveByCtor         = 0x6217D0;
+constexpr uintptr_t kFnDoDriveByShootings      = 0x741FD0;
+constexpr uintptr_t kFnAutoSetupNodes          = 0x6A0770;
+constexpr uintptr_t kFnAutoSetDoorDamage       = 0x6B1600;
+constexpr uintptr_t kFnAutoPanelNode           = 0x6C26A0;
+constexpr uintptr_t kFnVehSetNodeVisible       = 0x6D2700;
+constexpr uintptr_t kFnBikeSetupNodes          = 0x6B5960;
+constexpr uintptr_t kFnVehSetRemap             = 0x6D0C00;
+constexpr uintptr_t kFnVehRemoveAllUpgrades    = 0x6D3AB0;
+constexpr uintptr_t kFnVehAddUpgrade           = 0x6E3290;
+constexpr uintptr_t kFnRenderXLUSprite         = 0x70D000;   // CSprite::RenderOneXLUSprite
+constexpr uintptr_t kFnGameMalloc              = 0x72F420;
+constexpr uintptr_t kFnGameFree                = 0x72F430;
+constexpr uintptr_t kFnTxdPush                 = 0x7316A0;
+constexpr uintptr_t kFnTxdPop                  = 0x7316B0;
+constexpr uintptr_t kFnTxdFindSlot             = 0x731850;
+constexpr uintptr_t kFnTxdSetCurrent           = 0x7319C0;
+constexpr uintptr_t kFnTxdAddRef               = 0x731A00;
+constexpr uintptr_t kFnTxdRemoveRefKeep        = 0x731A70;   // RemoveRefWithoutDelete
+constexpr uintptr_t kFnTxdNumRefs              = 0x731AA0;
+constexpr uintptr_t kFnTxdAddSlot              = 0x731C80;
+constexpr uintptr_t kFnTxdRemoveSlot           = 0x731CD0;
+constexpr uintptr_t kFnTxdLoadStream           = 0x731DD0;   // CTxdStore::LoadTxd(slot, stream)
+constexpr uintptr_t kFnTexDictFindHash         = 0x734E50;   // RwTexDictionaryFindHashNamedTexture(dict, hash)
+constexpr uintptr_t kFnShootingVehicleOccupant = 0x73F480;
+constexpr uintptr_t kFnRwStreamClose           = 0x7ECE20;
+constexpr uintptr_t kFnRwStreamOpen            = 0x7ECEF0;   // RwStreamOpen(type, access, data)
+constexpr uintptr_t kFnTexDictFindNamed        = 0x7F39F0;   // RwTexDictionaryFindNamedTexture(dict, name)
+constexpr uintptr_t kAnimAssocDefs             = 0x8AA5A8;
+constexpr uintptr_t kCamAimPitchLimits         = 0x8CC4C4;
+constexpr uintptr_t kCamFollowPos              = 0x8CCC3C;
+constexpr uintptr_t kDNBalance                 = 0x8D12C0;
+constexpr uintptr_t kDisplayHud                = 0xA444A0;
+constexpr uintptr_t kFx                        = 0xA9AE00;
+constexpr uintptr_t kStockModelPtrs            = 0xA9B0C8;
+constexpr uintptr_t kVehStructPool             = 0xB4E680;   // CPool<CVehicleStructure>* (50 in stock SA)
+constexpr uintptr_t kNumAnimAssocDefs          = 0xB4EA28;
+constexpr uintptr_t kAnimAssocGroupsPtr        = 0xB4EA34;   // pointer to the heap table; plugin-sdk's ms_aAnimAssocGroups is the pointer itself
+constexpr uintptr_t kAudioHardware             = 0xB5F8B8;
+constexpr uintptr_t kDriverCentreMs            = 0xB6EC48;
+constexpr uintptr_t kCamFollowVel              = 0xB6EC7C;
+constexpr uintptr_t kHudSprites                = 0xBAB1FC;
+constexpr int       kHudSpriteSiteM16          = 1;
+constexpr uintptr_t kRsMaxWidth                = 0xC17044;   // RsGlobal.maximumWidth
+constexpr uintptr_t kRsMaxHeight               = 0xC17048;
+constexpr uintptr_t kRsGlobalWindow            = 0xC97C1C;
+
+constexpr size_t kColSurfaceB = 0x23, kColPieceB = 0x24, kColLightingB = 0x25;
+inline uint8_t ColByte(const void* cp, size_t off) { return static_cast<const uint8_t*>(cp)[off]; }
+
+constexpr uintptr_t kSampRefDialog             = 0x2AC9E0;   // CDialog*
+constexpr uintptr_t kSampRefInputBox           = 0x2ACA14;   // CInput*
+constexpr uintptr_t kSampInfo                  = 0x2ACA24;   // samp.dll 0.3.DL stSAMP*
+constexpr uintptr_t kSampColModelId            = 0x1E0448;

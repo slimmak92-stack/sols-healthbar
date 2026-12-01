@@ -47,3 +47,9 @@ Crashes are written to `chabar.log` as `CRASHLOG:` lines (address, module+offset
 Test the bubble drawing without any typing source: put `[bubble]` / `ShowAll=1` in chabar.ini (draws it above every player).
 
 [bubble] OffsetX/OffsetY nudge the small bubble icon (left of the health bar). Y: bigger = higher.
+
+[bar] OffsetX/OffsetY nudge the health bar (px, + = right/down) to line it up with SA-MP's hourglass icon.
+
+## src/core and assets/anims
+- `src/core/` – `.inl` fragments (aim camera, body/gun anims, drive-by, gun sounds, held weapon, reload ring, tracers) plus `Addresses.h`. They are not in `CMakeLists.txt` yet: they expect a host file that includes them and provides `Log`, `g_host` etc. `Update.inl` (self-updater) was removed on purpose.
+- `assets/anims/` – `anims.ifp`, `python.ifp` (animation data, kept out of `src/core`).

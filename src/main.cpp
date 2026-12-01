@@ -62,7 +62,8 @@ constexpr bool kShrinkNametagFont = true;
 constexpr int  kNametagFontShrink = 6;
 
 // typing bubble (TypingBubble.h bitmap drawn above a player's nametag)
-constexpr float kBubbleScale    = 0.75f; // bitmap size multiplier (15px * this) - small icon like SA-MP's hourglass
+constexpr float kBubbleScale    = 1.0f;  // bitmap size multiplier (1.0 = drawn 1:1, 15px, like samp's hourglass glyph)
+constexpr float kBubblePad      = 2.0f;  // px of black box around the bubble (samp hourglass style)
 constexpr float kBubbleY        = 0.0f;  // extra px UP from the health-bar row (chabar.ini [bubble] OffsetY)
 constexpr float kBubbleX        = 0.0f;  // extra px to the RIGHT of its default spot, left of the bar (OffsetX)
 constexpr float kBubbleBob      = 0.0f;  // up/down wobble (px), 0 = still
@@ -116,6 +117,7 @@ void LogLine(const char* line) { Log("%s", line); }
 
 bool g_bubbleAll = false;
 float g_bubbleY = kBubbleY, g_bubbleX = kBubbleX;
+float g_barX = 0.0f, g_barY = 0.0f; // nudge the whole health bar (px at close range)
 struct Modules { bool early = true, fps = true, damage = true, ownBubble = true, light = true; } g_mod;
 
 void LoadIni() {
@@ -128,8 +130,10 @@ void LoadIni() {
     g_mod.damage = GetPrivateProfileIntA("modules", "SampDamageFix", 1, path) != 0;
     g_mod.ownBubble = GetPrivateProfileIntA("modules", "OwnBubble", 1, path) != 0;
     g_mod.light = GetPrivateProfileIntA("modules", "LightPools", 1, path) != 0;
-    g_bubbleY = (float)GetPrivateProfileIntA("bubble", "OffsetY", (int)kBubbleY, path);
-    g_bubbleX = (float)GetPrivateProfileIntA("bubble", "OffsetX", (int)kBubbleX, path);
+    g_bubbleY = (float)(int)GetPrivateProfileIntA("bubble", "OffsetY", (int)kBubbleY, path);
+    g_bubbleX = (float)(int)GetPrivateProfileIntA("bubble", "OffsetX", (int)kBubbleX, path);
+    g_barX = (float)(int)GetPrivateProfileIntA("bar", "OffsetX", 0, path);
+    g_barY = (float)(int)GetPrivateProfileIntA("bar", "OffsetY", 0, path);
     g_bubbleAll = GetPrivateProfileIntA("bubble", "ShowAll", kBubbleDebugAll ? 1 : 0, path) != 0;
     fpsfixes::g_disableSiren = GetPrivateProfileIntA("fpsfixes", "DisableSiren", 1, path) != 0;
     GetPrivateProfileStringA("fpsfixes", "SkipGroups", "", fpsfixes::g_skip, sizeof fpsfixes::g_skip, path);
@@ -253,6 +257,16 @@ void DrawBubble(IDirect3DDevice9* dev, float cx, float cy, DWORD alpha, float s,
     dev->GetSamplerState(0, D3DSAMP_MINFILTER, &minF);
     dev->GetSamplerState(0, D3DSAMP_MAGFILTER, &magF);
 
+    // black box behind it, like samp's hourglass (StateGuard already left texturing off)
+    {
+        const float pad = kBubblePad * s;
+        const float bx0 = x0 - pad, by0 = y0 - pad, bx1 = x0 + size + pad, by1 = y0 + size + pad;
+        const D3DCOLOR bc = D3DCOLOR_ARGB((alpha * 235u) / 255u, 0, 0, 0);
+        const TLVertex bv[4] = { {bx0, by0, 0, 1, bc}, {bx1, by0, 0, 1, bc}, {bx0, by1, 0, 1, bc}, {bx1, by1, 0, 1, bc} };
+        dev->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+        dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, bv, sizeof(TLVertex));
+    }
+
     dev->SetTexture(0, tex);
     dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
     dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
@@ -271,8 +285,7 @@ void DrawBubble(IDirect3DDevice9* dev, float cx, float cy, DWORD alpha, float s,
         };
         dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof(TLVertexT));
     };
-    quad(1.0f, 1.0f, D3DCOLOR_ARGB((alpha * 110u) / 255u, 0, 0, 0)); // soft shadow
-    quad(0.0f, 0.0f, D3DCOLOR_ARGB(alpha, 255, 255, 255));
+    quad(0.0f, 0.0f, D3DCOLOR_ARGB(alpha, 200, 200, 200)); // light grey, samp's hourglass tone
 
     dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, a2);
     dev->SetSamplerState(0, D3DSAMP_MINFILTER, minF);
@@ -444,7 +457,7 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
     Tracked& tr = GetTracked(*pos, health, armour, NowSec());
 
     g_n = 0;
-    PushBar(scr.x, scr.y + kBaseY * s, health, tr.hpShown, armour, tr.arShown, a, s);
+    PushBar(scr.x + g_barX * s, scr.y + (kBaseY + g_barY) * s, health, tr.hpShown, armour, tr.arShown, a, s);
     if (g_n == 0) return;
 
     StateGuard guard(dev);
@@ -454,10 +467,10 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
     if (g_bubbleAll || IsTypingAt(*pos, now))
     {
         // small icon in the health-bar row, just left of the bar (like SA-MP's hourglass)
-        const float isz = kBubbleW * kBubbleScale * s;
-        const float barLeft = scr.x - kStep * s * kSquares * 0.5f;
+        const float isz = (kBubbleW * kBubbleScale + 2.0f * kBubblePad) * s;
+        const float barLeft = scr.x + g_barX * s - kStep * s * kSquares * 0.5f;
         DrawBubble(dev, barLeft - isz * 0.5f - 3.0f * s + g_bubbleX * s,
-                   scr.y + kBaseY * s - g_bubbleY * s, a, s, now);
+                   scr.y + (kBaseY + g_barY) * s - g_bubbleY * s, a, s, now);
     }
 }
 
