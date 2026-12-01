@@ -21,7 +21,7 @@ cmake --build build --config Release
 - `SampDamageFix` – keeps EBX in samp's ComputeDamageResponse hook (R1)
 - `LightPools` – lamp light pools also fall on large static objects
 - `ReloadRing` – ring around the screen centre while reloading (EndScene hook)
-- `TypingBubble.h` – 15x15 alpha bitmap of the typing bubble
+- typing bubble bitmap is embedded in `main.cpp`
 - `spike_abi.h` / `gta_min.h` – `SafeRead` / `SafeCopy` helpers and the few GTA SA 1.0 US structs used
 
 No plugin-sdk needed. MinHook and SafetyHook are fetched by CMake.
