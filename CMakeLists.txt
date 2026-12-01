@@ -4,6 +4,13 @@ project(chabar_asi LANGUAGES CXX C)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Static CRT: the .asi must load on PCs without the VC++ redistributable. Set before FetchContent
+# so safetyhook / zydis / minhook use the same runtime.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# safetyhook needs Zydis; let it fetch its own copy.
+set(SAFETYHOOK_FETCH_ZYDIS ON CACHE BOOL "" FORCE)
+
 include(FetchContent)
 FetchContent_Declare(
     minhook

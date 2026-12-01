@@ -4,7 +4,9 @@
 
 #include <windows.h>
 #include <cmath>
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <vector>
 
 #include "gta_min.h"
@@ -31,6 +33,19 @@ Tracer   g_t[kMax];
 int      g_next = 0;
 unsigned g_seen[kCount] = {};
 bool     g_logged = false, g_reported = false;
+void (*g_log)(const char*) = nullptr;
+int      g_lines = 0;
+bool     g_test = false;   // chabar.ini [debug] TestDraw=1: a fake shot straight ahead of the camera every 1.5 s
+
+void Logf(const char* fmt, ...) {
+    if (!g_log || g_lines >= 30) return;
+    ++g_lines;
+    char line[256];
+    va_list ap; va_start(ap, fmt);
+    _vsnprintf_s(line, sizeof(line), _TRUNCATE, fmt, ap);
+    va_end(ap);
+    g_log(line);
+}
 
 template <typename T> bool Rd(uintptr_t a, T& o) { return SafeRead(reinterpret_cast<const void*>(a), o); }
 
@@ -47,8 +62,8 @@ void Collect(bool hideStock) {
         unsigned born = 0;
         float a[3], b[3];
         if (!Rd(e + kExists, exists) || !exists || !Rd(e + kBorn, born) || born == g_seen[i]) continue;
-        if (!Rd(e + kStart, a) || !Rd(e + kEnd, b) || !Sane(a) || !Sane(b)) continue;
-        if (born > now + 1000 || now - born > 500) { g_seen[i] = born; continue; }   // not a fresh shot
+        if (!Rd(e + kStart, a) || !Rd(e + kEnd, b) || !Sane(a) || !Sane(b)) { Logf("tracers: slot %d exists but start/end not sane", i); continue; }
+        if (born > now + 1000 || now - born > 500) { Logf("tracers: slot %d skipped, born %u vs game time %u", i, born, now); g_seen[i] = born; continue; }   // not a fresh shot
         g_seen[i] = born;
         const float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
         float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -58,16 +73,32 @@ void Collect(bool hideStock) {
         t = { { a[0], a[1], a[2] }, { dx / dist, dy / dist, dz / dist }, dist > kMaxDist ? kMaxDist : dist, now, true };
         if (hideStock) { const uint8_t zero = 0; SafeCopy(&zero, reinterpret_cast<void*>(e + kExists), 1); }
         g_logged = true;
+        Logf("tracers: shot in slot %d, %.1f m, born %u now %u", i, static_cast<double>(dist), born, now);
     }
 }
 
 }
+
+void SetLog(void (*log)(const char* line)) { g_log = log; }
+void SetTest(bool on) { g_test = on; }
 
 bool TakeFirstSeen() { const bool r = g_logged && !g_reported; if (r) g_reported = true; return r; }
 
 void Draw(IDirect3DDevice9* dev, ProjectFn project, bool hideStock) {
     if (!dev || !project) return;
     Collect(hideStock);
+    if (g_test) {
+        static unsigned s_lastFake = 0;
+        const unsigned t0 = CTimer::m_snTimeInMilliseconds;
+        float c[3] = {}, f[3] = {};
+        if (t0 - s_lastFake > 1500 && Rd(kCamPos, c) && Rd(kCamPos - 0x30 + 0x10, f) && Sane(c) && Sane(f)) {
+            s_lastFake = t0;
+            Tracer& t = g_t[g_next];
+            g_next = (g_next + 1) % kMax;
+            t = { { c[0] + f[0] * 3.0f, c[1] + f[1] * 3.0f, c[2] + f[2] * 3.0f }, { f[0], f[1], f[2] }, 80.0f, t0, true };
+            Logf("tracers: TestDraw fake shot");
+        }
+    }
 
     D3DVIEWPORT9 vp{};
     if (FAILED(dev->GetViewport(&vp)) || !vp.Width || !vp.Height) return;
@@ -88,7 +119,7 @@ void Draw(IDirect3DDevice9* dev, ProjectFn project, bool hideStock) {
         const float wh[3] = { t.a[0] + t.dir[0] * h, t.a[1] + t.dir[1] * h, t.a[2] + t.dir[2] * h };
         const float wl[3] = { t.a[0] + t.dir[0] * l, t.a[1] + t.dir[1] * l, t.a[2] + t.dir[2] * l };
         float sh[3], sl[3];
-        if (!project(wh, sh) || !project(wl, sl)) continue;
+        if (!project(wh, sh) || !project(wl, sl)) { static int s_failed = 0; if (s_failed++ < 3) Logf("tracers: projection failed (head %.0f %.0f %.0f)", static_cast<double>(wh[0]), static_cast<double>(wh[1]), static_cast<double>(wh[2])); continue; }
         float dx = sh[0] - sl[0], dy = sh[1] - sl[1];
         const float len = std::sqrt(dx * dx + dy * dy);
         if (len < 0.5f) continue;

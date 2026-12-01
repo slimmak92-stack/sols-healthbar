@@ -34,8 +34,12 @@ using ThreadContext = void*;  // really a CONTEXT*
 
 template <typename Run, typename Freeze>
 void execute_while_frozen(const Run& run, const Freeze& on_freeze) {
+    // No heap use once a thread is suspended: a frozen thread may own the heap lock (deadlock).
+    constexpr int kMaxThreads = 256;
     struct T { DWORD id; HANDLE h; };
-    std::vector<T> ts;
+    static T ts[kMaxThreads];
+    static DWORD ids[kMaxThreads];
+    int nIds = 0, n = 0;
     const DWORD pid = GetCurrentProcessId(), me = GetCurrentThreadId();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap != INVALID_HANDLE_VALUE) {
@@ -43,24 +47,24 @@ void execute_while_frozen(const Run& run, const Freeze& on_freeze) {
         e.dwSize = sizeof e;
         if (Thread32First(snap, &e)) {
             do {
-                if (e.th32OwnerProcessID == pid && e.th32ThreadID != me) {
-                    HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, e.th32ThreadID);
-                    if (h) {
-                        if (SuspendThread(h) != static_cast<DWORD>(-1)) ts.push_back({e.th32ThreadID, h});
-                        else CloseHandle(h);
-                    }
-                }
+                if (e.th32OwnerProcessID == pid && e.th32ThreadID != me && nIds < kMaxThreads) ids[nIds++] = e.th32ThreadID;
                 e.dwSize = sizeof e;
             } while (Thread32Next(snap, &e));
         }
         CloseHandle(snap);
     }
-    for (auto& t : ts) {
+    for (int i = 0; i < nIds; ++i) {
+        HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, ids[i]);
+        if (!h) continue;
+        if (SuspendThread(h) != static_cast<DWORD>(-1)) ts[n++] = {ids[i], h};
+        else CloseHandle(h);
+    }
+    for (int i = 0; i < n; ++i) {
         CONTEXT ctx{};
         ctx.ContextFlags = CONTEXT_CONTROL;
-        if (GetThreadContext(t.h, &ctx)) on_freeze(t.id, t.h, static_cast<ThreadContext>(&ctx));
+        if (GetThreadContext(ts[i].h, &ctx)) on_freeze(ts[i].id, ts[i].h, static_cast<ThreadContext>(&ctx));
     }
     run();
-    for (auto& t : ts) { ResumeThread(t.h); CloseHandle(t.h); }
+    for (int i = 0; i < n; ++i) { ResumeThread(ts[i].h); CloseHandle(ts[i].h); }
 }
 }

@@ -22,6 +22,7 @@
 #include "SampDamageFix.h"
 #include "TypingBubble.h"
 #include "OwnBubble.h"
+#include "HostApi.h"
 #include "LightPools.h"
 #include "ReloadRing.h"
 #include "Tracers.h"
@@ -122,6 +123,7 @@ float g_bubbleY = kBubbleY, g_bubbleX = kBubbleX;
 float g_barX = 0.0f, g_barY = 0.0f; // nudge the whole health bar (px at close range)
 struct Modules { bool early = true, fps = true, damage = true, ownBubble = true, light = true, ring = true, tracers = true; } g_mod;
 bool g_hideStockTrace = true;
+bool g_testDraw = false;
 
 void LoadIni() {
     char path[MAX_PATH];
@@ -136,6 +138,7 @@ void LoadIni() {
     g_mod.ring = GetPrivateProfileIntA("modules", "ReloadRing", 1, path) != 0;
     g_mod.tracers = GetPrivateProfileIntA("modules", "Tracers", 1, path) != 0;
     g_hideStockTrace = GetPrivateProfileIntA("tracers", "HideStock", 1, path) != 0;
+    g_testDraw = GetPrivateProfileIntA("debug", "TestDraw", 0, path) != 0;
     g_bubbleY = (float)(int)GetPrivateProfileIntA("bubble", "OffsetY", (int)kBubbleY, path);
     g_bubbleX = (float)(int)GetPrivateProfileIntA("bubble", "OffsetX", (int)kBubbleX, path);
     g_barX = (float)(int)GetPrivateProfileIntA("bar", "OffsetX", 0, path);
@@ -492,12 +495,23 @@ bool ProjectPt(const float* w, float* s) {
 
 HRESULT __stdcall HookEndScene(IDirect3DDevice9* dev) {
     static bool s_logged = false, s_shot = false;
-    if (dev == GetDevice() && (g_mod.ring || g_mod.tracers)) {
-        if (!s_logged) { s_logged = true; Log("chabar: EndScene hook running (ring=%d tracers=%d)", g_mod.ring, g_mod.tracers); }
-        if (g_mod.ring) reloadring::Draw(dev);
-        if (g_mod.tracers) {
-            tracers::Draw(dev, &ProjectPt, g_hideStockTrace);
-            if (!s_shot && tracers::TakeFirstSeen()) { s_shot = true; Log("chabar: tracers saw the first bullet trace"); }
+    static unsigned s_calls = 0, s_other = 0;
+    static DWORD s_beat = 0, s_beats = 0;
+    IDirect3DDevice9* game = GetDevice();
+    if (dev != game) {
+        if (++s_other == 1) Log("chabar: EndScene called on device %p, game device is %p -- not drawing on it", (void*)dev, (void*)game);
+    } else {
+        ++s_calls;
+        // heartbeat: 3 lines, 10 s apart, so the log shows the hook really runs
+        const DWORD t = GetTickCount();
+        if (s_beats < 3 && t - s_beat >= 10000) { s_beat = t; ++s_beats; Log("chabar: EndScene alive (game device %u calls, other devices %u)", s_calls, s_other); }
+        if (g_mod.ring || g_mod.tracers) {
+            if (!s_logged) { s_logged = true; Log("chabar: EndScene hook running (ring=%d tracers=%d)", g_mod.ring, g_mod.tracers); }
+            if (g_mod.ring) reloadring::Draw(dev);
+            if (g_mod.tracers) {
+                tracers::Draw(dev, &ProjectPt, g_hideStockTrace);
+                if (!s_shot && tracers::TakeFirstSeen()) { s_shot = true; Log("chabar: tracers saw the first bullet trace"); }
+            }
         }
     }
     return g_origEndScene(dev);
@@ -559,8 +573,6 @@ DWORD WINAPI InitThread(LPVOID) {
     else if (ep == kEP_R3_1) off = kOff_R3_1;
     else { Log("chabar: unsupported SA-MP version"); return 0; }
 
-    if (ep == kEP_R1) HookFontHeight(base);
-
     // Fixes for the game and samp.dll's ComputeDamageResponse hook (R1 addresses).
     for (int i = 0; g_mod.fps && i < 50 && InterlockedCompareExchange(&g_running, 1, 1); ++i) {
         if (fpsfixes::Install(&LogLine)) break;
@@ -568,6 +580,9 @@ DWORD WINAPI InitThread(LPVOID) {
     }
     if (g_mod.damage && ep == kEP_R1) sampdamagefix::Install(&LogLine);
     if (g_mod.ownBubble && ep == kEP_R1) ownbubble::Install(base, &LogLine);
+
+    // Waits up to 30 s for samp.dll to be unpacked, so it runs after the fixes above.
+    if (ep == kEP_R1) HookFontHeight(base);
 
     while (InterlockedCompareExchange(&g_running, 1, 1) && !GetDevice()) Sleep(100);
     Sleep(1000);
@@ -579,6 +594,10 @@ DWORD WINAPI InitThread(LPVOID) {
     g_hooked = true;
     Log("chabar: hook OK at samp.dll+0x%X", off);
 
+    reloadring::SetTest(g_testDraw);
+    tracers::SetTest(g_testDraw);
+    reloadring::SetLog(&LogLine);
+    tracers::SetLog(&LogLine);
     if (g_mod.ring || g_mod.tracers) {
         IDirect3DDevice9* dev = GetDevice();
         void** vt = dev ? *reinterpret_cast<void***>(dev) : nullptr;
@@ -591,8 +610,37 @@ DWORD WINAPI InitThread(LPVOID) {
 
 } // namespace
 
-// Exported so another ASI/CLEO plugin can feed typing positions (GetProcAddress "Chabar_MarkTyping").
-extern "C" __declspec(dllexport) void __stdcall Chabar_MarkTyping(float x, float y, float z) { MarkTyping(x, y, z); }
+// ---- exports (GetProcAddress by plain name, from another ASI/CLEO plugin) ----
+// extern "C" + __stdcall decorates the symbol as _Name@N, so each one is exported under its plain name.
+#pragma comment(linker, "/EXPORT:Chabar_MarkTyping=_Chabar_MarkTyping@12")
+#pragma comment(linker, "/EXPORT:Chabar_OwnBubble=_Chabar_OwnBubble@12")
+#pragma comment(linker, "/EXPORT:Chabar_OwnBubbleClear=_Chabar_OwnBubbleClear@0")
+
+// Typing bubble: call about every 0.2 s with the world position of a player who is typing.
+extern "C" void __stdcall Chabar_MarkTyping(float x, float y, float z) { MarkTyping(x, y, z); }
+
+// Own chat bubble above your head (R1 only, needs [modules] OwnBubble=1).
+// text: ANSI string (max 144 chars), rgb: 0xRRGGBB, ms: how long it stays.
+extern "C" void __stdcall Chabar_OwnBubble(const char* text, unsigned rgb, unsigned ms) {
+    if (!text || !g_mod.ownBubble) return;
+    static const HostApi s_host{};   // no SendAck: nobody to answer
+    uint8_t buf[1 + 4 + 4 + 4 + 1 + 144];
+    size_t len = strnlen(text, 144);
+    const uint32_t rgba = rgb << 8, zero = 0;
+    buf[0] = 1;                                // action: show
+    memcpy(buf + 1, &rgba, 4);
+    memcpy(buf + 5, &zero, 4);                 // distance (unused)
+    memcpy(buf + 9, &ms, 4);
+    buf[13] = static_cast<uint8_t>(len);
+    memcpy(buf + 14, text, len);
+    ownbubble::OnOp(buf, 14 + len, 0, &s_host);
+}
+
+extern "C" void __stdcall Chabar_OwnBubbleClear() {
+    static const uint8_t kClear[1] = { 2 };    // action: hide
+    static const HostApi s_host{};
+    ownbubble::OnOp(kClear, 1, 0, &s_host);
+}
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {

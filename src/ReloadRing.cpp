@@ -3,7 +3,9 @@
 
 #include <windows.h>
 #include <cmath>
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <vector>
 
 #include "gta_min.h"
@@ -19,6 +21,17 @@ constexpr int       kWepType = 0x00, kWepState = 0x04, kWepNextShot = 0x10, kInf
 constexpr int       kStateReloading = 2, kNumSlots = 13, kPieces = 72;
 
 struct Vtx { float x, y, z, rhw; DWORD c; };
+
+void (*g_log)(const char*) = nullptr;
+bool g_test = false;   // chabar.ini [debug] TestDraw=1: ring always on, spinning
+void Logf(const char* fmt, ...) {
+    if (!g_log) return;
+    char line[256];
+    va_list ap; va_start(ap, fmt);
+    _vsnprintf_s(line, sizeof(line), _TRUNCATE, fmt, ap);
+    va_end(ap);
+    g_log(line);
+}
 
 template <typename T> bool Rd(uintptr_t a, T& out) { return SafeRead(reinterpret_cast<const void*>(a), out); }
 
@@ -76,14 +89,42 @@ void Piece(std::vector<Vtx>& v, float cx, float cy, float a0, float a1, float r0
 
 }
 
+void SetLog(void (*log)(const char* line)) { g_log = log; }
+void SetTest(bool on) { g_test = on; }
+
 void Draw(IDirect3DDevice9* dev) {
     if (!dev) return;
+    static bool s_noPed = false, s_first = false;
+    static int s_last = -1, s_lines = 0;
+    bool reloading = false;
+    float done = 0.0f;
+    if (g_test) {
+        reloading = true;
+        done = static_cast<float>(GetTickCount() % 3000) / 3000.0f;
+    } else {
     uintptr_t ped = 0;
-    if (!Rd(kPlayerPedPtr, ped) || !ped) return;
+    if (!Rd(kPlayerPedPtr, ped) || !ped) {
+        if (!s_noPed) { s_noPed = true; Logf("reload ring: no local ped at %08X yet", static_cast<unsigned>(kPlayerPedPtr)); }
+        return;
+    }
     uintptr_t wep = 0;
     int type = 0;
-    const bool reloading = Reloading(ped, wep, type);
-    const float done = Progress(wep, type, reloading);
+    reloading = Reloading(ped, wep, type);
+    {   // log each change of the active weapon's type/state (first 24) so a wrong state value shows up
+        uint8_t slot = 0; int32_t t = 0, st = 0;
+        if (Rd(ped + kPedSelSlot, slot) && slot < kNumSlots && Rd(ped + kPedWeapons + slot * kWeaponSize + kWepType, t)
+            && Rd(ped + kPedWeapons + slot * kWeaponSize + kWepState, st)) {
+            const int key = (t << 8) | (st & 0xFF);
+            if (key != s_last && s_lines < 24) {
+                s_last = key; ++s_lines;
+                Logf("reload ring: ped %08X slot %u weapon %d state %d clip %d -> %s", static_cast<unsigned>(ped), slot, t, st,
+                     (t > 0 && t < 47) ? ClipSize(t) : -1, reloading ? "RELOADING" : "idle");
+            }
+        }
+    }
+    if (reloading && !s_first) { s_first = true; Logf("reload ring: first reload seen (weapon %d), drawing", type); }
+    done = Progress(wep, type, reloading);
+    }
     if (!reloading) return;
 
     D3DVIEWPORT9 vp{};
