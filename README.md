@@ -21,6 +21,7 @@ cmake --build build --config Release
 - `OwnBubble` – draws your own SA-MP chat bubble when a trusted server sends op 61 (R1 only; needs an op source, see `HostApi.h` / `ServerTrust.h` stubs)
 - `LightPools` – lamp light pools also fall on large static objects (polled from the nametag hook)
 - `ReloadRing` – ring around the screen centre while you reload a magazine weapon (own D3D code, EndScene hook; `src/core/ReloadRing.inl` is the original it was ported from)
+- `Tracers` – glowing bullet streaks, read from the game's bullet-trace table (own D3D code, no plugin-sdk); `[tracers] HideStock=1` hides the game's thin line
 - `spike_abi.h` – `SafeRead` / `SafeCopy` helpers
 - `TypingBubble.h` – 15x15 alpha bitmap for a typing bubble (data only, not drawn yet)
 
@@ -40,6 +41,9 @@ SampDamageFix=1
 OwnBubble=1
 LightPools=1
 ReloadRing=1
+Tracers=1
+[tracers]
+HideStock=1
 [fpsfixes]
 DisableSiren=1          ; default 1 (off): the siren/horn hook is the riskiest patch
 SkipGroups=          ; e.g. doors,coasting,turn damping,rail wheels,burnout,buoyancy,heli rotor,ped push,swimming,swim splashes

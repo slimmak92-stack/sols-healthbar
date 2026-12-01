@@ -24,6 +24,7 @@
 #include "OwnBubble.h"
 #include "LightPools.h"
 #include "ReloadRing.h"
+#include "Tracers.h"
 #include "spike_abi.h"
 
 namespace {
@@ -119,7 +120,8 @@ void LogLine(const char* line) { Log("%s", line); }
 bool g_bubbleAll = false;
 float g_bubbleY = kBubbleY, g_bubbleX = kBubbleX;
 float g_barX = 0.0f, g_barY = 0.0f; // nudge the whole health bar (px at close range)
-struct Modules { bool early = true, fps = true, damage = true, ownBubble = true, light = true, ring = true; } g_mod;
+struct Modules { bool early = true, fps = true, damage = true, ownBubble = true, light = true, ring = true, tracers = true; } g_mod;
+bool g_hideStockTrace = true;
 
 void LoadIni() {
     char path[MAX_PATH];
@@ -132,6 +134,8 @@ void LoadIni() {
     g_mod.ownBubble = GetPrivateProfileIntA("modules", "OwnBubble", 1, path) != 0;
     g_mod.light = GetPrivateProfileIntA("modules", "LightPools", 1, path) != 0;
     g_mod.ring = GetPrivateProfileIntA("modules", "ReloadRing", 1, path) != 0;
+    g_mod.tracers = GetPrivateProfileIntA("modules", "Tracers", 1, path) != 0;
+    g_hideStockTrace = GetPrivateProfileIntA("tracers", "HideStock", 1, path) != 0;
     g_bubbleY = (float)(int)GetPrivateProfileIntA("bubble", "OffsetY", (int)kBubbleY, path);
     g_bubbleX = (float)(int)GetPrivateProfileIntA("bubble", "OffsetX", (int)kBubbleX, path);
     g_barX = (float)(int)GetPrivateProfileIntA("bar", "OffsetX", 0, path);
@@ -478,11 +482,23 @@ void __fastcall Hooked_DrawHealthBar(void*, void*, Vec3* pos, float health, floa
 
 using EndScene_t = HRESULT(__stdcall*)(IDirect3DDevice9*);
 EndScene_t g_origEndScene = nullptr;
+bool ProjectPt(const float* w, float* s) {
+    Vec3 wv{w[0], w[1], w[2]}, sv{};
+    float ww = 0.0f, hh = 0.0f;
+    if (!reinterpret_cast<CalcScreenCoors_t>(kCalcScreenCoors)(&wv, &sv, &ww, &hh, false, true)) return false;
+    s[0] = sv.x; s[1] = sv.y; s[2] = sv.z;
+    return true;
+}
+
 HRESULT __stdcall HookEndScene(IDirect3DDevice9* dev) {
-    static bool s_logged = false;
-    if (g_mod.ring && dev == GetDevice()) {
-        if (!s_logged) { s_logged = true; Log("chabar: EndScene hook running (reload ring on)"); }
-        reloadring::Draw(dev);
+    static bool s_logged = false, s_shot = false;
+    if (dev == GetDevice() && (g_mod.ring || g_mod.tracers)) {
+        if (!s_logged) { s_logged = true; Log("chabar: EndScene hook running (ring=%d tracers=%d)", g_mod.ring, g_mod.tracers); }
+        if (g_mod.ring) reloadring::Draw(dev);
+        if (g_mod.tracers) {
+            tracers::Draw(dev, &ProjectPt, g_hideStockTrace);
+            if (!s_shot && tracers::TakeFirstSeen()) { s_shot = true; Log("chabar: tracers saw the first bullet trace"); }
+        }
     }
     return g_origEndScene(dev);
 }
@@ -563,12 +579,12 @@ DWORD WINAPI InitThread(LPVOID) {
     g_hooked = true;
     Log("chabar: hook OK at samp.dll+0x%X", off);
 
-    if (g_mod.ring) {
+    if (g_mod.ring || g_mod.tracers) {
         IDirect3DDevice9* dev = GetDevice();
         void** vt = dev ? *reinterpret_cast<void***>(dev) : nullptr;
         if (vt && MH_CreateHook(vt[42], reinterpret_cast<LPVOID>(&HookEndScene), reinterpret_cast<LPVOID*>(&g_origEndScene)) == MH_OK
-            && MH_EnableHook(vt[42]) == MH_OK) Log("chabar: reload ring hook OK (EndScene)");
-        else Log("chabar: reload ring hook FAILED");
+            && MH_EnableHook(vt[42]) == MH_OK) Log("chabar: EndScene hook OK");
+        else Log("chabar: EndScene hook FAILED");
     }
     return 0;
 }

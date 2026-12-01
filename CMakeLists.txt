@@ -33,6 +33,7 @@ add_library(chabar SHARED
     src/OwnBubble.cpp
     src/LightPools.cpp
     src/ReloadRing.cpp
+    src/Tracers.cpp
     ${MINHOOK_SOURCES}
 )
 
