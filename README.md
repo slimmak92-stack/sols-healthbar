@@ -14,27 +14,20 @@ cmake -B build -A Win32
 cmake --build build --config Release
 ```
 
-## Extra modules (src/)
-- `EarlyPatches` – pool/cache enlargements, video-mode fix, load guards (run first in the init thread)
+## Modules (src/)
+- `main.cpp` – circle health/armour bar, drain trail, typing bubble, nametag font shrink
+- `EarlyPatches` – pool/cache enlargements, video-mode fix, load guards
 - `FpsFixes` – frame-rate dependent fixes (doors, swimming, siren/horn, etc.)
 - `SampDamageFix` – keeps EBX in samp's ComputeDamageResponse hook (R1)
-- `OwnBubble` – draws your own SA-MP chat bubble when a trusted server sends op 61 (R1 only; fed by the `Chabar_OwnBubble` / `Chabar_OwnBubbleClear` exports, see below)
-- `LightPools` – lamp light pools also fall on large static objects (polled from the nametag hook)
-- `ReloadRing` – ring around the screen centre while you reload a magazine weapon (own D3D code, EndScene hook; `src/core/ReloadRing.inl` is the original it was ported from)
-- `Tracers` – glowing bullet streaks, read from the game's bullet-trace table (own D3D code, no plugin-sdk); `[tracers] HideStock=1` hides the game's thin line
-- `spike_abi.h` – `SafeRead` / `SafeCopy` helpers
-- `TypingBubble.h` – 15x15 alpha bitmap for the typing bubble (drawn by `main.cpp`)
+- `LightPools` – lamp light pools also fall on large static objects
+- `ReloadRing` – ring around the screen centre while reloading (EndScene hook)
+- `TypingBubble.h` – 15x15 alpha bitmap of the typing bubble
+- `spike_abi.h` / `gta_min.h` – `SafeRead` / `SafeCopy` helpers and the few GTA SA 1.0 US structs used
 
-No plugin-sdk needed: `gta_min.h` holds the few GTA SA 1.0 US structs/addresses they use. SafetyHook is fetched by CMake.
+No plugin-sdk needed. MinHook and SafetyHook are fetched by CMake.
 
 ## Typing bubble
-`TypingBubble.h` is drawn above a player's nametag by `main.cpp` while that player is marked as typing.
-Marks come from the exported `Chabar_MarkTyping(x, y, z)` (`__stdcall`, exported under that plain name) (call it about every 0.2s per typing player; a mark lasts `kBubbleHoldSec`).
-Set `kBubbleDebugAll = true` to preview the bubble above every player.
-
-## Own chat bubble
-`Chabar_OwnBubble(const char* text, unsigned rgb, unsigned ms)` shows `text` (max 144 chars, `0xRRGGBB`) above your head
-for `ms` milliseconds; `Chabar_OwnBubbleClear()` hides it. Both are `__stdcall`, exported by plain name, R1 only.
+Exported `Chabar_MarkTyping(x, y, z)` (`__stdcall`, plain name): call about every 0.2 s per typing player; a mark lasts `kBubbleHoldSec`.
 
 ## chabar.ini (next to chabar.asi, optional)
 ```ini
@@ -42,26 +35,19 @@ for `ms` milliseconds; `Chabar_OwnBubbleClear()` hides it. Both are `__stdcall`,
 EarlyPatches=1
 FpsFixes=1
 SampDamageFix=1
-OwnBubble=1
 LightPools=1
 ReloadRing=1
-Tracers=1
-[tracers]
-HideStock=1
 [fpsfixes]
-DisableSiren=1          ; default 1 (off): the siren/horn hook is the riskiest patch
-SkipGroups=          ; e.g. doors,coasting,turn damping,rail wheels,burnout,buoyancy,heli rotor,ped push,swimming,swim splashes
+DisableSiren=1
+SkipGroups=
+[bar]
+OffsetX=0
+OffsetY=0
+[bubble]
+OffsetX=0
+OffsetY=0
+ShowAll=0
+[debug]
+TestDraw=0
 ```
-Test the ring and tracers without shooting: `[debug]` / `TestDraw=1` draws a spinning ring and a fake tracer every 1.5 s.
-Crashes are written to `chabar.log` as `CRASHLOG:` lines (address, module+offset, registers).
-
-Test the bubble drawing without any typing source: put `[bubble]` / `ShowAll=1` in chabar.ini (draws it above every player).
-
-[bubble] OffsetX/OffsetY nudge the small bubble icon (left of the health bar). Y: bigger = higher.
-
-[bar] OffsetX/OffsetY nudge the health bar (px, + = right/down) to line it up with SA-MP's hourglass icon.
-
-## src/Core.cpp, src/core and assets/anims
-- `src/Core.cpp` – the SOLS weapon-logic core that includes the `src/core/*.inl` files. NOT in `CMakeLists.txt`: it needs ~40 headers, plugin-sdk and the SOLS shim (hooks, RPC, config) that are not in this project.
-- `src/core/` – `.inl` fragments (aim camera, body/gun anims, drive-by, gun sounds, held weapon, reload ring, tracers) plus `Addresses.h`. They are not in `CMakeLists.txt` yet: they expect a host file that includes them and provides `Log`, `g_host` etc. `Update.inl` (self-updater) was removed on purpose.
-- `assets/anims/` – `anims.ifp`, `python.ifp` (animation data, kept out of `src/core`).
+Crashes are written to `chabar.log` as `CRASHLOG:` lines.
